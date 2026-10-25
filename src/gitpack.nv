@@ -41,6 +41,8 @@
 // numbering: 1..4 are commit, tree, blob, tag; 6 is an offset delta and
 // 7 a reference delta.  5 is unused and reserved, and a pack that
 // contains one is corrupt rather than from the future.
+use gitobj
+
 pub enum GitPackKind
     GitPackWhole(kind: GitObjKind)
     // A delta against an object earlier in this same pack, named by how

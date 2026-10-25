@@ -44,6 +44,8 @@
 // `core.checkStat = minimal` means and what a checkout onto a network
 // filesystem produces — and a comparison that required them to match
 // reports every file modified.
+use gitobj
+
 pub struct GitStat
     ctime_seconds: Int
     ctime_nanos: Int

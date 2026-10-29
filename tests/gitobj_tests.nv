@@ -1,10 +1,6 @@
 // gitobj_tests.nv — the ids git itself publishes, and the tree order
 // that is not lexicographic.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: git-core-nv.<module>.<fn>`.
-// That is the expected result until the bodies land.
-//
 // WHERE THE VECTORS CAME FROM.  The two ids below are constants of
 // git's own object model rather than anything this package computes:
 // `e69de29b…` is the empty blob and `4b825dc6…` the empty tree, both
@@ -113,23 +109,23 @@ fn test_a_mode_is_one_of_five_and_a_directory_is_octal_forty_thousand() [io]
     // different number entirely — which is why the predicate exists
     // rather than a comparison at every call site.
     test.case("a directory")
-    test.assert(gitobj.mode_is_tree(16384))
+    test.assert(gitobj.mode_is_tree(0o40000))
 
     test.case("a regular file is not one")
-    test.assert(gitobj.mode_is_tree(100644) == false)
+    test.assert(gitobj.mode_is_tree(0o100644) == false)
 
     test.case("the five git writes are known")
-    test.assert(gitobj.mode_is_known(100644))
-    test.assert(gitobj.mode_is_known(100755))
-    test.assert(gitobj.mode_is_known(120000))
-    test.assert(gitobj.mode_is_known(160000))
+    test.assert(gitobj.mode_is_known(0o100644))
+    test.assert(gitobj.mode_is_known(0o100755))
+    test.assert(gitobj.mode_is_known(0o120000))
+    test.assert(gitobj.mode_is_known(0o160000))
 
     test.case("the group-writable file git stopped writing in 2005 is read, not written")
-    test.assert(gitobj.mode_is_known(100664))
-    test.assert(gitobj.mode_is_canonical(100664) == false)
+    test.assert(gitobj.mode_is_known(0o100664))
+    test.assert(gitobj.mode_is_canonical(0o100664) == false)
 
     test.case("and a mode nothing defines is neither")
-    test.assert(gitobj.mode_is_known(100600) == false)
+    test.assert(gitobj.mode_is_known(0o100600) == false)
 
 @test
 fn test_a_loose_object_is_two_hex_characters_then_the_rest() [io]
@@ -178,7 +174,7 @@ fn test_bytes_that_are_no_object_are_refused_by_every_parser() [io]
     // an empty tree, an empty commit or an empty tag for zero bytes
     // would let a truncated download through as a valid object.
     test.case("a tree")
-    match gitobj.parse_tree(bytes.zeros(0))
+    match gitobj.parse_tree(bytes.zeros(0), gitobj.GitSha1)
         Ok(t)  => test.assert_eq(list.len(t.entries), 0)
         Err(_) => test.assert(true)
 

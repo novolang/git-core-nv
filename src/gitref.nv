@@ -1,8 +1,6 @@
 // gitref.nv — the names a repository gives its commits, and the rules
 // about what a name may be.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // `check_ref_format` IS THE LOAD-BEARING CALL IN THIS MODULE, and the
 // reason is that a ref name is a FILE PATH.  A loose ref lives at
 // `.git/refs/heads/<name>`, so a name containing `..` walks out of the
@@ -34,6 +32,8 @@
 // NOTHING HERE PERFORMS ANYTHING.  Every row in this module is `[]` —
 // reading the files is git-nv's `gitrepo`.
 
+use std.list
+use std.str
 use gitobj
 
 // What a reference is.
@@ -71,9 +71,9 @@ pub enum GitRefNameFault
     // Contains `..`.  The path traversal, and the reason this whole
     // check exists.
     GitRefDoubleDot(at: Int)
-    // Ends with `/`, or with `.lock` — the second because git writes
-    // `<ref>.lock` while updating and a ref by that name collides with
-    // the lock.
+    // A component ends with `.lock` — git writes `<ref>.lock` while
+    // updating, and a ref by that name collides with the lock — or the
+    // whole name ends with `.`.
     GitRefBadSuffix(at: Int)
     // Contains an ASCII control character, a space, or one of
     // `~ ^ : ? * [ \`.
@@ -84,12 +84,24 @@ pub enum GitRefNameFault
     GitRefBareAt
     // Contains `//`, or begins or ends with `/`.
     GitRefBadSlash(at: Int)
+    // A line of a ref file that is not an object id, a `ref:` line, or a
+    // name with its id.  `line` counts from 1.
+    GitRefBadLine(line: Int)
 
 // The standard `Error` implementation.
 impl Error for GitRefNameFault
     // One line: which rule the name broke, and where in it.
     fn message(self) -> Str
-        todo("git-core-nv.gitref.GitRefNameFault.message")
+        match self
+            GitRefEmptyComponent(at)     => "git ref name: a component is empty at byte ${at}"
+            GitRefLeadingDot(at)         => "git ref name: a component begins with '.' at byte ${at}"
+            GitRefDoubleDot(at)          => "git ref name: '..' at byte ${at}"
+            GitRefBadSuffix(at)          => "git ref name: a name ends in '.' or '.lock' at byte ${at}"
+            GitRefBadCharacter(at, byte) => "git ref name: byte ${byte} at byte ${at} is not allowed"
+            GitRefAtBrace(at)            => "git ref name: '@{' at byte ${at}"
+            GitRefBareAt                 => "git ref name: '@' alone is not a name"
+            GitRefBadSlash(at)           => "git ref name: a misplaced '/' at byte ${at}"
+            GitRefBadLine(line)          => "git ref file: line ${line} is not an object id and a name"
 
 // Is this a name git would accept?
 //
@@ -110,7 +122,32 @@ impl Error for GitRefNameFault
 //     println("${list.len(gitref.check_ref_format("refs/heads/main"))}")
 // ```
 pub fn check_ref_format(name: Str) -> [GitRefNameFault] []
-    todo("git-core-nv.gitref.check_ref_format")
+    let n = str.len(name)
+    var faults: [GitRefNameFault] = []
+    if n == 0
+        return [GitRefEmptyComponent(0)]
+    if name == "@"
+        list.push(faults, GitRefBareAt)
+    var start = 0
+    for i in 0..n
+        let c = str.byte_at_or(name, i, 0)
+        let next = str.byte_at_or(name, i + 1, 0)
+        if c < 32 or c == 127 or c == ' ' or c == '~' or c == '^' or c == ':'
+            or c == '?' or c == '*' or c == '[' or c == '\\'
+            list.push(faults, GitRefBadCharacter(i, c))
+        if c == '.' and next == '.'
+            list.push(faults, GitRefDoubleDot(i))
+        if c == '@' and next == '{'
+            list.push(faults, GitRefAtBrace(i))
+        if c == '/'
+            if i == 0 or i == n - 1 or str.byte_at_or(name, i - 1, 0) == '/'
+                list.push(faults, GitRefBadSlash(i))
+            component_faults(name, start, i, var faults)
+            start = i + 1
+    component_faults(name, start, n, var faults)
+    if str.byte_at_or(name, n - 1, 0) == '.'
+        list.push(faults, GitRefBadSuffix(n - 1))
+    faults
 
 // Is this name safe to turn into a path under `.git`?
 //
@@ -128,7 +165,7 @@ pub fn check_ref_format(name: Str) -> [GitRefNameFault] []
 //     println("${gitref.is_valid_name("refs/heads/../../etc/passwd")}")
 // ```
 pub fn is_valid_name(name: Str) -> Bool []
-    todo("git-core-nv.gitref.is_valid_name")
+    list.len(check_ref_format(name)) == 0
 
 // Parse a `packed-refs` file.
 //
@@ -148,7 +185,47 @@ pub fn is_valid_name(name: Str) -> Bool []
 //     println("the refs a repository packed")
 // ```
 pub fn parse_packed_refs(text: Str, algo: GitHashAlgo) -> Result<GitPackedRefs, GitRefNameFault> []
-    todo("git-core-nv.gitref.parse_packed_refs")
+    var out: [GitRef] = []
+    var fully_peeled = false
+    var sorted = false
+    let lines = str.split(text, "\n")
+    for i in 0..list.len(lines)
+        let line = lines[i]
+        if line == ""
+            continue
+        if str.starts_with(line, "#")
+            let marker = "# pack-refs with:"
+            if str.starts_with(line, marker)
+                for word in str.words(str.slice(line, str.len(marker), str.len(line)))
+                    if word == "fully-peeled"
+                        fully_peeled = true
+                    if word == "sorted"
+                        sorted = true
+            continue
+        if str.starts_with(line, "^")
+            let n = list.len(out)
+            match gitobj.oid_of_hex(str.slice(line, 1, str.len(line)), algo)
+                Some(o) =>
+                    if n == 0
+                        return Err(GitRefBadLine(i + 1))
+                    let prev = out[n - 1]
+                    out[n - 1] = GitRef { name: prev.name, target: prev.target, peeled: Some(o) }
+                None    =>
+                    return Err(GitRefBadLine(i + 1))
+            continue
+        let width = 2 * gitobj.oid_width(algo)
+        if str.len(line) < width + 2 or str.byte_at_or(line, width, 0) != ' '
+            return Err(GitRefBadLine(i + 1))
+        let oid = match gitobj.oid_of_hex(str.slice(line, 0, width), algo)
+            Some(o) => o
+            None    =>
+                return Err(GitRefBadLine(i + 1))
+        let name = str.slice(line, width + 1, str.len(line))
+        let faults = check_ref_format(name)
+        if list.len(faults) > 0
+            return Err(faults[0])
+        list.push(out, GitRef { name: name, target: GitRefDirect(oid), peeled: None })
+    Ok(GitPackedRefs { refs: out, fully_peeled: fully_peeled, sorted: sorted })
 
 // A parsed `packed-refs`.
 pub struct GitPackedRefs
@@ -177,7 +254,18 @@ pub struct GitPackedRefs
 // ```
 pub fn parse_loose_ref(name: Str, contents: Str,
                        algo: GitHashAlgo) -> Result<GitRef, GitRefNameFault> []
-    todo("git-core-nv.gitref.parse_loose_ref")
+    let faults = check_ref_format(name)
+    if list.len(faults) > 0
+        return Err(faults[0])
+    let body = str.trim_end(contents)
+    if str.starts_with(body, "ref:")
+        let target = str.trim(str.slice(body, 4, str.len(body)))
+        if str.len(target) == 0
+            return Err(GitRefBadLine(1))
+        return Ok(GitRef { name: name, target: GitRefSymbolic(target), peeled: None })
+    match gitobj.oid_of_hex(body, algo)
+        Some(o) => Ok(GitRef { name: name, target: GitRefDirect(o), peeled: None })
+        None    => Err(GitRefBadLine(1))
 
 // The bytes a loose ref file holds for this ref.
 //
@@ -195,7 +283,9 @@ pub fn parse_loose_ref(name: Str, contents: Str,
 //     println("what a ref file contains")
 // ```
 pub fn serialise_loose_ref(r: GitRef) -> Str []
-    todo("git-core-nv.gitref.serialise_loose_ref")
+    match r.target
+        GitRefDirect(o)       => gitobj.oid_hex(o) + "\n"
+        GitRefSymbolic(other) => "ref: " + other + "\n"
 
 // The loose refs and the packed refs, resolved to one list.
 //
@@ -216,7 +306,15 @@ pub fn serialise_loose_ref(r: GitRef) -> Str []
 //     println("every ref a repository has, once each")
 // ```
 pub fn merge_sources(loose: [GitRef], packed: GitPackedRefs) -> [GitRef] []
-    todo("git-core-nv.gitref.merge_sources")
+    var out: [GitRef] = []
+    for p in packed.refs
+        if not has_ref(loose, p.name)
+            list.push(out, p)
+    for l in loose
+        if not is_tombstone(l)
+            list.push(out, l)
+    list.sort_by(out, r => r.name)
+    out
 
 // The full name a short one means, given the refs that exist.
 //
@@ -237,7 +335,11 @@ pub fn merge_sources(loose: [GitRef], packed: GitPackedRefs) -> [GitRef] []
 //     println("the full name a short one means")
 // ```
 pub fn expand(refs: [GitRef], short: Str) -> ?Str []
-    todo("git-core-nv.gitref.expand")
+    for rule in 0..6
+        let full = candidate(rule, short)
+        if has_ref(refs, full)
+            return Some(full)
+    None
 
 // The short name a person would write for this full one.
 //
@@ -255,14 +357,24 @@ pub fn expand(refs: [GitRef], short: Str) -> ?Str []
 //     println("the name a person would write")
 // ```
 pub fn shorten(refs: [GitRef], full: Str) -> Str []
-    todo("git-core-nv.gitref.shorten")
+    for i in 0..5
+        let rule = 5 - i
+        if rule_matches(rule, full)
+            let short = rule_short(rule, full)
+            var clear = true
+            for j in 0..6
+                if j != rule and has_ref(refs, candidate(j, short))
+                    clear = false
+            if clear
+                return short
+    full
 
 // Follow symbolic refs to the object one names.
 //
 // `HEAD` on a branch is `ref: refs/heads/main`, and resolving it is a
-// walk.  The walk is bounded at five, which is git's own limit: a
-// repository whose `HEAD` points at itself is a repository a tool must
-// report rather than hang in.
+// walk.  The walk follows at most four symbolic refs, which is git's
+// own limit: a repository whose `HEAD` points at itself is a
+// repository a tool must report rather than hang in.
 //
 // `None` when the chain ends at a ref that does not exist, which is what
 // an unborn branch looks like — a fresh repository's `HEAD` names
@@ -280,7 +392,18 @@ pub fn shorten(refs: [GitRef], full: Str) -> Str []
 //     println("the object a ref names, symbolic or not")
 // ```
 pub fn resolve(refs: [GitRef], name: Str) -> ?GitOid []
-    todo("git-core-nv.gitref.resolve")
+    var at = name
+    for _ in 0..5
+        match find_ref(refs, at)
+            None    =>
+                return None
+            Some(r) =>
+                match r.target
+                    GitRefDirect(o)       =>
+                        return Some(o)
+                    GitRefSymbolic(other) =>
+                        at = other
+    None
 
 // Is this ref name a branch?
 //
@@ -295,7 +418,7 @@ pub fn resolve(refs: [GitRef], name: Str) -> ?GitOid []
 //     println("${gitref.is_branch("refs/heads/main")}")
 // ```
 pub fn is_branch(name: Str) -> Bool []
-    todo("git-core-nv.gitref.is_branch")
+    str.starts_with(name, "refs/heads/")
 
 // Is this ref name a tag?
 //
@@ -306,7 +429,7 @@ pub fn is_branch(name: Str) -> Bool []
 //     println("${gitref.is_tag("refs/tags/v1.0.0")}")
 // ```
 pub fn is_tag(name: Str) -> Bool []
-    todo("git-core-nv.gitref.is_tag")
+    str.starts_with(name, "refs/tags/")
 
 // Is this ref name a remote-tracking branch?
 //
@@ -317,7 +440,7 @@ pub fn is_tag(name: Str) -> Bool []
 //     println("${gitref.is_remote("refs/remotes/origin/main")}")
 // ```
 pub fn is_remote(name: Str) -> Bool []
-    todo("git-core-nv.gitref.is_remote")
+    str.starts_with(name, "refs/remotes/")
 
 // The refs a name pattern selects.
 //
@@ -337,7 +460,14 @@ pub fn is_remote(name: Str) -> Bool []
 //     println("every tag a repository has")
 // ```
 pub fn matching(refs: [GitRef], pattern: Str) -> [GitRef] []
-    todo("git-core-nv.gitref.matching")
+    var out: [GitRef] = []
+    for r in refs
+        if str.ends_with(pattern, "/*")
+            if str.starts_with(r.name, str.slice(pattern, 0, str.len(pattern) - 1))
+                list.push(out, r)
+        else if r.name == pattern
+            list.push(out, r)
+    out
 
 // The commit a ref finally names, peeling an annotated tag.
 //
@@ -357,7 +487,7 @@ pub fn matching(refs: [GitRef], pattern: Str) -> [GitRef] []
 //     println("the commit a tag points at, without loading it")
 // ```
 pub fn peeled_of(r: GitRef) -> ?GitOid []
-    todo("git-core-nv.gitref.peeled_of")
+    r.peeled
 
 // The name `HEAD` has.
 //
@@ -371,4 +501,64 @@ pub fn peeled_of(r: GitRef) -> ?GitOid []
 //     println(gitref.head_name())
 // ```
 pub fn head_name() -> Str []
-    todo("git-core-nv.gitref.head_name")
+    "HEAD"
+
+// The six rules git tries, in order, to turn a short name into a full one.
+fn candidate(rule: Int, short: Str) -> Str
+    match rule
+        0 => short
+        1 => "refs/" + short
+        2 => "refs/tags/" + short
+        3 => "refs/heads/" + short
+        4 => "refs/remotes/" + short
+        _ => "refs/remotes/" + short + "/HEAD"
+
+fn rule_prefix(rule: Int) -> Str
+    match rule
+        0 => ""
+        1 => "refs/"
+        2 => "refs/tags/"
+        3 => "refs/heads/"
+        4 => "refs/remotes/"
+        _ => "refs/remotes/"
+
+fn rule_suffix(rule: Int) -> Str
+    if rule == 5
+        "/HEAD"
+    else
+        ""
+
+// Does `full` have the shape `rule` produces, with a non-empty name between?
+fn rule_matches(rule: Int, full: Str) -> Bool
+    let p = rule_prefix(rule)
+    let q = rule_suffix(rule)
+    str.starts_with(full, p) and str.ends_with(full, q) and str.len(full) > str.len(p) + str.len(q)
+
+fn rule_short(rule: Int, full: Str) -> Str
+    str.slice(full, str.len(rule_prefix(rule)), str.len(full) - str.len(rule_suffix(rule)))
+
+fn find_ref(refs: [GitRef], name: Str) -> ?GitRef
+    for r in refs
+        if r.name == name
+            return Some(r)
+    None
+
+fn has_ref(refs: [GitRef], name: Str) -> Bool
+    match find_ref(refs, name)
+        Some(_) => true
+        None    => false
+
+// A loose ref holding the null id marks a ref that was deleted.
+fn is_tombstone(r: GitRef) -> Bool
+    match r.target
+        GitRefDirect(o)   => gitobj.oid_is_null(o)
+        GitRefSymbolic(_) => false
+
+// The faults of the component in `[from, to)`: a leading dot, or `.lock` at the end.
+fn component_faults(name: Str, from: Int, to: Int, var faults: [GitRefNameFault])
+    if to <= from
+        return
+    if str.byte_at_or(name, from, 0) == '.'
+        list.push(faults, GitRefLeadingDot(from))
+    if to - from > 5 and str.slice(name, to - 5, to) == ".lock"
+        list.push(faults, GitRefBadSuffix(to - 5))

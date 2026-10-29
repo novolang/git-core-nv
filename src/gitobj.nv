@@ -1,8 +1,6 @@
 // gitobj.nv — the four things a repository is made of, to and from
 // bytes.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // AN OBJECT IS ITS BYTES, AND ITS ID IS A FACT ABOUT THEM.  Git is a
 // content-addressed store: the id of an object is the hash of
 // `"<kind> <length>\0"` followed by the payload, so `oid_of` is not a
@@ -34,6 +32,11 @@
 // of small records and no strings at all.
 //
 // NOTHING HERE PERFORMS ANYTHING.  Every row in this module is `[]`.
+
+use std.bytes
+use std.list
+use std.str
+use hashing
 
 // Which hash a repository names its objects with.
 //
@@ -146,7 +149,8 @@ pub struct GitTag
     target_kind: GitObjKind
     name_at: Int
     name_len: Int
-    tagger: GitSignature
+    // `None` for the old tags that carry no tagger line.
+    tagger: ?GitSignature
     message_at: Int
     message_len: Int
 
@@ -174,6 +178,8 @@ pub enum GitObjFault
     GitBadOidWidth(at: Int, wanted: Int, found: Int)
     // A commit or tag header that is not `key SP value LF`.
     GitBadHeaderLine(at: Int)
+    // A tree whose entries are not in git's order, or repeat a name.
+    GitTreeOrder(at: Int)
     // The object's bytes hash to something other than the id it was
     // asked for.  The one fault that means the STORE is wrong rather
     // than the writer.
@@ -187,7 +193,16 @@ impl Error for GitObjFault
     // The offset is in the message rather than left to the caller,
     // because an object has no line numbers and no other landmark.
     fn message(self) -> Str
-        todo("git-core-nv.gitobj.GitObjFault.message")
+        match self
+            GitBadObjectHeader(at)              => "git object: no 'kind length' header ends at byte ${at}"
+            GitUnknownKind(at, found)           => "git object: '${found}' at byte ${at} is not a kind"
+            GitLengthMismatch(declared, actual) => "git object: the header declares ${declared} bytes and ${actual} follow"
+            GitBadTreeMode(at, mode)            => "git tree: the entry at byte ${at} has mode ${mode}, which git does not define"
+            GitTruncated(at, wanted)            => "git object: ${wanted} more bytes were wanted at byte ${at}"
+            GitBadOidWidth(at, wanted, found)   => "git object: the id at byte ${at} is ${found} bytes, and ${wanted} were wanted"
+            GitBadHeaderLine(at)                => "git object: the header line at byte ${at} is not 'key value'"
+            GitTreeOrder(at)                    => "git tree: the entry at byte ${at} is out of git's order"
+            GitOidMismatch(wanted, found)       => "git object: the bytes hash to ${found}, and ${wanted} was asked for"
 
 // The id of these bytes, as this kind, under this hash.
 //
@@ -197,8 +212,7 @@ impl Error for GitObjFault
 // every object.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn name_of(payload: Bytes) -> GitOid
 //     gitobj.oid_of(GitKindBlob, payload, GitSha1)
 //
@@ -206,7 +220,7 @@ impl Error for GitObjFault
 //     println("the name a blob has in every clone")
 // ```
 pub fn oid_of(kind: GitObjKind, payload: Bytes, algo: GitHashAlgo) -> GitOid []
-    todo("git-core-nv.gitobj.oid_of")
+    GitOid { bytes: bytes.to_byte_list(digest(algo, framed(kind, payload))), algo: algo }
 
 // The bytes git stores for an object: the header and the payload.
 //
@@ -215,8 +229,7 @@ pub fn oid_of(kind: GitObjKind, payload: Bytes, algo: GitHashAlgo) -> GitOid []
 // and computing the id twice to get them is the shape that goes wrong.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn stored(payload: Bytes) -> Bytes
 //     gitobj.framed(GitKindBlob, payload)
 //
@@ -224,7 +237,8 @@ pub fn oid_of(kind: GitObjKind, payload: Bytes, algo: GitHashAlgo) -> GitOid []
 //     println("the bytes a loose object compresses")
 // ```
 pub fn framed(kind: GitObjKind, payload: Bytes) -> Bytes []
-    todo("git-core-nv.gitobj.framed")
+    let head = bytes.from_str(kind_word(kind) + " " + str.from_int(bytes.len(payload)))
+    bytes.concat([head, bytes.zeros(1), payload])
 
 // The kind and the payload's range, from framed bytes.
 //
@@ -233,8 +247,7 @@ pub fn framed(kind: GitObjKind, payload: Bytes) -> Bytes []
 // memory of every checkout.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn opened(raw: Bytes) -> Result<GitFramed, GitObjFault>
 //     gitobj.unframe(raw)
 //
@@ -242,7 +255,26 @@ pub fn framed(kind: GitObjKind, payload: Bytes) -> Bytes []
 //     println("an object's kind and where its payload starts")
 // ```
 pub fn unframe(raw: Bytes) -> Result<GitFramed, GitObjFault> []
-    todo("git-core-nv.gitobj.unframe")
+    let nul = bytes.find_byte(raw, 0, 0) ?? -1
+    if nul < 0
+        return Err(GitBadObjectHeader(bytes.len(raw)))
+    let head = bytes.to_str(bytes.slice(raw, 0, nul))
+    let sp = str.index(head, " ") ?? -1
+    if sp < 0
+        return Err(GitBadObjectHeader(nul))
+    let word = str.slice(head, 0, sp)
+    let kind = match kind_of_word(word)
+        Some(k) => k
+        None    =>
+            return Err(GitUnknownKind(0, word))
+    let declared = match decimal(str.slice(head, sp + 1, str.len(head)))
+        Some(n) => n
+        None    =>
+            return Err(GitBadObjectHeader(sp + 1))
+    let actual = bytes.len(raw) - nul - 1
+    if declared != actual
+        return Err(GitLengthMismatch(declared, actual))
+    Ok(GitFramed { kind: kind, payload_at: nul + 1, payload_len: actual })
 
 // What `unframe` found: the kind, and where the payload is.
 pub struct GitFramed
@@ -250,25 +282,49 @@ pub struct GitFramed
     payload_at: Int
     payload_len: Int
 
-// A tree, from its payload.
+// A tree, from its payload and the hash its repository uses.
+//
+// The algorithm is a parameter because a tree entry holds its id as raw
+// bytes with no length, so the width comes from the repository.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn walk(payload: Bytes) -> Result<GitTree, GitObjFault>
-//     gitobj.parse_tree(payload)
+//     gitobj.parse_tree(payload, GitSha1)
 //
 // fn main() [io]
 //     println("a directory, as git stores it")
 // ```
-pub fn parse_tree(payload: Bytes) -> Result<GitTree, GitObjFault> []
-    todo("git-core-nv.gitobj.parse_tree")
+pub fn parse_tree(payload: Bytes, algo: GitHashAlgo) -> Result<GitTree, GitObjFault> []
+    let width = oid_width(algo)
+    let n = bytes.len(payload)
+    var entries: [GitTreeEntry] = []
+    var at = 0
+    while at < n
+        let sp = bytes.find_byte(payload, ' ', at) ?? -1
+        if sp < 0
+            return Err(GitTruncated(at, 1))
+        let mode = match octal(payload, at, sp)
+            Some(m) => m
+            None    =>
+                return Err(GitBadTreeMode(at, 0))
+        if not mode_is_known(mode)
+            return Err(GitBadTreeMode(at, mode))
+        let nul = bytes.find_byte(payload, 0, sp + 1) ?? -1
+        if nul < 0
+            return Err(GitTruncated(sp + 1, 1))
+        let id_at = nul + 1
+        if id_at + width > n
+            return Err(GitBadOidWidth(id_at, width, n - id_at))
+        let id = GitOid { bytes: bytes.to_byte_list(bytes.slice(payload, id_at, id_at + width)), algo: algo }
+        list.push(entries, GitTreeEntry { mode: mode, name_at: sp + 1, name_len: nul - sp - 1, oid: id })
+        at = id_at + width
+    Ok(GitTree { entries: entries })
 
 // A commit, from its payload.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn read(payload: Bytes) -> Result<GitCommit, GitObjFault>
 //     gitobj.parse_commit(payload)
 //
@@ -276,13 +332,78 @@ pub fn parse_tree(payload: Bytes) -> Result<GitTree, GitObjFault> []
 //     println("a commit, as git stores it")
 // ```
 pub fn parse_commit(payload: Bytes) -> Result<GitCommit, GitObjFault> []
-    todo("git-core-nv.gitobj.parse_commit")
+    let n = bytes.len(payload)
+    var at = 0
+    var stage = 0
+    var tree = null_oid(GitSha1)
+    var parents: [GitOid] = []
+    var author = blank_signature()
+    var committer = blank_signature()
+    var extras: [GitHeaderSpan] = []
+    var message_at = n
+    var done = false
+    while at < n and not done
+        let eol = bytes.find_byte(payload, '\n', at) ?? n
+        if eol == at
+            message_at = at + 1
+            done = true
+        else if bytes.byte_at(payload, at) == Some(' ')
+            // A continuation line belongs to the value of the header before it.
+            if stage < 4 or list.len(extras) == 0
+                return Err(GitBadHeaderLine(at))
+            let last = extras[list.len(extras) - 1]
+            extras[list.len(extras) - 1] = GitHeaderSpan { key_at: last.key_at, key_len: last.key_len,
+                                                          value_at: last.value_at, value_len: eol - last.value_at }
+            at = eol + 1
+        else
+            let sp = bytes.find_byte(payload, ' ', at) ?? -1
+            if sp < 0 or sp > eol
+                return Err(GitBadHeaderLine(at))
+            let key = span_str(payload, at, sp - at)
+            if stage == 0
+                if key != "tree"
+                    return Err(GitBadHeaderLine(at))
+                tree = match hex_oid(payload, sp + 1, eol)
+                    Some(o) => o
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+                stage = 1
+            else if stage <= 1 and key == "parent"
+                match hex_oid(payload, sp + 1, eol)
+                    Some(o) => list.push(parents, o)
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+            else if stage <= 1 and key == "author"
+                author = match signature(payload, sp + 1, eol)
+                    Some(s) => s
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+                stage = 2
+            else if stage == 2 and key == "committer"
+                committer = match signature(payload, sp + 1, eol)
+                    Some(s) => s
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+                stage = 4
+            else if stage == 4
+                list.push(extras, GitHeaderSpan { key_at: at,
+                    key_len: sp - at,
+                    value_at: sp + 1,
+                    value_len: eol - sp - 1 })
+            else
+                return Err(GitBadHeaderLine(at))
+            at = eol + 1
+    if stage < 4
+        return Err(GitTruncated(n, 1))
+    if message_at > n
+        message_at = n
+    Ok(GitCommit { tree: tree, parents: parents, author: author, committer: committer,
+                   message_at: message_at, message_len: n - message_at, extra_headers: extras })
 
 // An annotated tag, from its payload.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn read(payload: Bytes) -> Result<GitTag, GitObjFault>
 //     gitobj.parse_tag(payload)
 //
@@ -290,7 +411,57 @@ pub fn parse_commit(payload: Bytes) -> Result<GitCommit, GitObjFault> []
 //     println("an annotated tag, as git stores it")
 // ```
 pub fn parse_tag(payload: Bytes) -> Result<GitTag, GitObjFault> []
-    todo("git-core-nv.gitobj.parse_tag")
+    let n = bytes.len(payload)
+    var at = 0
+    var stage = 0
+    var target = null_oid(GitSha1)
+    var kind = GitKindCommit
+    var name_at = 0
+    var name_len = 0
+    var tagger: ?GitSignature = None
+    var message_at = n
+    var done = false
+    while at < n and not done
+        let eol = bytes.find_byte(payload, '\n', at) ?? n
+        if eol == at
+            message_at = at + 1
+            done = true
+        else
+            let sp = bytes.find_byte(payload, ' ', at) ?? -1
+            if sp < 0 or sp > eol
+                return Err(GitBadHeaderLine(at))
+            let key = span_str(payload, at, sp - at)
+            if stage == 0 and key == "object"
+                target = match hex_oid(payload, sp + 1, eol)
+                    Some(o) => o
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+                stage = 1
+            else if stage == 1 and key == "type"
+                kind = match kind_of_word(span_str(payload, sp + 1, eol - sp - 1))
+                    Some(k) => k
+                    None    =>
+                        return Err(GitUnknownKind(sp + 1, span_str(payload, sp + 1, eol - sp - 1)))
+                stage = 2
+            else if stage == 2 and key == "tag"
+                name_at = sp + 1
+                name_len = eol - sp - 1
+                stage = 3
+            else if stage == 3 and key == "tagger"
+                tagger = match signature(payload, sp + 1, eol)
+                    Some(s) => Some(s)
+                    None    =>
+                        return Err(GitBadHeaderLine(at))
+                stage = 4
+            else
+                return Err(GitBadHeaderLine(at))
+            at = eol + 1
+    if stage < 3
+        return Err(GitTruncated(n, 1))
+    if message_at > n
+        message_at = n
+    Ok(GitTag { target: target, target_kind: kind, name_at: name_at, name_len: name_len,
+                tagger: tagger, message_at: message_at, message_len: n - message_at })
 
 // A tree's payload, written back.
 //
@@ -301,8 +472,7 @@ pub fn parse_tag(payload: Bytes) -> Result<GitTag, GitObjFault> []
 // object nothing else agrees about.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn written(t: GitTree, names: Bytes) -> Result<Bytes, GitObjFault>
 //     gitobj.serialise_tree(t, names)
 //
@@ -310,7 +480,24 @@ pub fn parse_tag(payload: Bytes) -> Result<GitTag, GitObjFault> []
 //     println("a tree, back to bytes")
 // ```
 pub fn serialise_tree(t: GitTree, names: Bytes) -> Result<Bytes, GitObjFault> []
-    todo("git-core-nv.gitobj.serialise_tree")
+    let total = bytes.len(names)
+    var parts: [Bytes] = []
+    var prev: ?GitTreeEntry = None
+    for i in 0..list.len(t.entries)
+        let e = t.entries[i]
+        if not mode_is_known(e.mode)
+            return Err(GitBadTreeMode(i, e.mode))
+        if e.name_at < 0 or e.name_len < 0 or e.name_at + e.name_len > total
+            return Err(GitTruncated(e.name_at, e.name_len))
+        if let Some(p) = prev
+            if compare_entries(p, e, names) >= 0
+                return Err(GitTreeOrder(i))
+        prev = Some(e)
+        list.push(parts, bytes.from_str(octal_str(e.mode) + " "))
+        list.push(parts, bytes.slice(names, e.name_at, e.name_at + e.name_len))
+        list.push(parts, bytes.zeros(1))
+        list.push(parts, bytes.from_byte_list(e.oid.bytes))
+    Ok(bytes.concat(parts))
 
 // A commit's payload, written back.
 //
@@ -320,8 +507,7 @@ pub fn serialise_tree(t: GitTree, names: Bytes) -> Result<Bytes, GitObjFault> []
 // id and a signature over nothing.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn written(c: GitCommit, src: Bytes) -> Result<Bytes, GitObjFault>
 //     gitobj.serialise_commit(c, src)
 //
@@ -329,7 +515,27 @@ pub fn serialise_tree(t: GitTree, names: Bytes) -> Result<Bytes, GitObjFault> []
 //     println("a commit, back to bytes")
 // ```
 pub fn serialise_commit(c: GitCommit, src: Bytes) -> Result<Bytes, GitObjFault> []
-    todo("git-core-nv.gitobj.serialise_commit")
+    let total = bytes.len(src)
+    if c.message_at < 0 or c.message_len < 0 or c.message_at + c.message_len > total
+        return Err(GitTruncated(c.message_at, c.message_len))
+    var parts: [Bytes] = []
+    list.push(parts, bytes.from_str("tree " + oid_hex(c.tree) + "\n"))
+    for p in c.parents
+        list.push(parts, bytes.from_str("parent " + oid_hex(p) + "\n"))
+    list.push(parts, signature_line("author", c.author, src)!)
+    list.push(parts, signature_line("committer", c.committer, src)!)
+    for h in c.extra_headers
+        if h.key_at < 0 or h.key_len < 0 or h.value_at < 0 or h.value_len < 0
+            return Err(GitTruncated(h.key_at, h.key_len))
+        if h.key_at + h.key_len > total or h.value_at + h.value_len > total
+            return Err(GitTruncated(h.key_at, h.key_len))
+        list.push(parts, bytes.slice(src, h.key_at, h.key_at + h.key_len))
+        list.push(parts, bytes.from_str(" "))
+        list.push(parts, bytes.slice(src, h.value_at, h.value_at + h.value_len))
+        list.push(parts, bytes.from_str("\n"))
+    list.push(parts, bytes.from_str("\n"))
+    list.push(parts, bytes.slice(src, c.message_at, c.message_at + c.message_len))
+    Ok(bytes.concat(parts))
 
 // Are these entries in git's tree order?
 //
@@ -341,8 +547,7 @@ pub fn serialise_commit(c: GitCommit, src: Bytes) -> Result<Bytes, GitObjFault> 
 // disagree about whether they have the same tree.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn ok(t: GitTree, names: Bytes) -> Bool
 //     gitobj.entries_sorted(t, names)
 //
@@ -350,7 +555,14 @@ pub fn serialise_commit(c: GitCommit, src: Bytes) -> Result<Bytes, GitObjFault> 
 //     println("whether a tree is in the order git would write")
 // ```
 pub fn entries_sorted(t: GitTree, names: Bytes) -> Bool []
-    todo("git-core-nv.gitobj.entries_sorted")
+    let total = bytes.len(names)
+    for i in 0..list.len(t.entries)
+        let e = t.entries[i]
+        if e.name_at < 0 or e.name_len < 0 or e.name_at + e.name_len > total
+            return false
+        if i > 0 and compare_entries(t.entries[i - 1], e, names) >= 0
+            return false
+    true
 
 // An id from its hex spelling.
 //
@@ -360,8 +572,7 @@ pub fn entries_sorted(t: GitTree, names: Bytes) -> Bool []
 // git-nv's `gitrepo.resolve_abbrev` is that call.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn named(hex: Str) -> ?GitOid
 //     gitobj.oid_of_hex(hex, GitSha1)
 //
@@ -369,13 +580,21 @@ pub fn entries_sorted(t: GitTree, names: Bytes) -> Bool []
 //     println("an id, from what a person typed")
 // ```
 pub fn oid_of_hex(hex: Str, algo: GitHashAlgo) -> ?GitOid []
-    todo("git-core-nv.gitobj.oid_of_hex")
+    if str.len(hex) != 2 * oid_width(algo)
+        return None
+    var out: [u8] = []
+    for i in 0..oid_width(algo)
+        let hi = hex_val(str.byte_at_or(hex, 2 * i, 0))
+        let lo = hex_val(str.byte_at_or(hex, 2 * i + 1, 0))
+        if hi < 0 or lo < 0
+            return None
+        list.push(out, hi * 16 + lo)
+    Some(GitOid { bytes: out, algo: algo })
 
 // An id as the lowercase hex a person reads.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn shown(o: GitOid) -> Str
 //     gitobj.oid_hex(o)
 //
@@ -383,7 +602,7 @@ pub fn oid_of_hex(hex: Str, algo: GitHashAlgo) -> ?GitOid []
 //     println("an id, as it is written down")
 // ```
 pub fn oid_hex(o: GitOid) -> Str []
-    todo("git-core-nv.gitobj.oid_hex")
+    bytes.to_hex(bytes.from_byte_list(o.bytes))
 
 // The same id, shortened to `n` characters for a person.
 //
@@ -393,8 +612,7 @@ pub fn oid_hex(o: GitOid) -> Str []
 // prints without a filesystem in the room.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn shown(o: GitOid) -> Str
 //     gitobj.oid_abbrev(o, 7)
 //
@@ -402,7 +620,14 @@ pub fn oid_hex(o: GitOid) -> Str []
 //     println("an id, shortened")
 // ```
 pub fn oid_abbrev(o: GitOid, n: Int) -> Str []
-    todo("git-core-nv.gitobj.oid_abbrev")
+    let hex = oid_hex(o)
+    let k = if n < 0
+        0
+    else if n > str.len(hex)
+        str.len(hex)
+    else
+        n
+    str.slice(hex, 0, k)
 
 // Are these two ids the same object?
 //
@@ -413,8 +638,7 @@ pub fn oid_abbrev(o: GitOid, n: Int) -> Str []
 // either id.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn same(a: GitOid, b: GitOid) -> Bool
 //     gitobj.oid_eq(a, b)
 //
@@ -422,7 +646,7 @@ pub fn oid_abbrev(o: GitOid, n: Int) -> Str []
 //     println("whether two names are one object")
 // ```
 pub fn oid_eq(a: GitOid, b: GitOid) -> Bool []
-    todo("git-core-nv.gitobj.oid_eq")
+    a.algo == b.algo and a.bytes == b.bytes
 
 // The all-zero id, which git uses to mean "no object".
 //
@@ -430,8 +654,7 @@ pub fn oid_eq(a: GitOid, b: GitOid) -> Bool []
 // creates a branch all carry it, so a reader meets it early.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn nothing() -> GitOid
 //     gitobj.null_oid(GitSha1)
 //
@@ -439,13 +662,15 @@ pub fn oid_eq(a: GitOid, b: GitOid) -> Bool []
 //     println("the id that names no object")
 // ```
 pub fn null_oid(algo: GitHashAlgo) -> GitOid []
-    todo("git-core-nv.gitobj.null_oid")
+    var zeros: [u8] = []
+    for _ in 0..oid_width(algo)
+        list.push(zeros, 0)
+    GitOid { bytes: zeros, algo: algo }
 
 // Is this the all-zero id?
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn absent(o: GitOid) -> Bool
 //     gitobj.oid_is_null(o)
 //
@@ -453,41 +678,52 @@ pub fn null_oid(algo: GitHashAlgo) -> GitOid []
 //     println("whether an id names no object")
 // ```
 pub fn oid_is_null(o: GitOid) -> Bool []
-    todo("git-core-nv.gitobj.oid_is_null")
+    for b in o.bytes
+        if b != 0
+            return false
+    true
 
 // How many bytes an id is under this algorithm: 20 or 32.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println("${gitobj.oid_width(GitSha1)}")
 // ```
 pub fn oid_width(algo: GitHashAlgo) -> Int []
-    todo("git-core-nv.gitobj.oid_width")
+    match algo
+        GitSha1   => 20
+        GitSha256 => 32
 
 // The kind as the word the object header carries: `blob`, `tree`,
 // `commit`, `tag`.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println(gitobj.kind_word(GitKindCommit))
 // ```
 pub fn kind_word(k: GitObjKind) -> Str []
-    todo("git-core-nv.gitobj.kind_word")
+    match k
+        GitKindBlob   => "blob"
+        GitKindTree   => "tree"
+        GitKindCommit => "commit"
+        GitKindTag    => "tag"
 
 // A kind from the header's word, or `None`.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println("${gitobj.kind_of_word("commit") == Some(GitKindCommit)}")
 // ```
 pub fn kind_of_word(word: Str) -> ?GitObjKind []
-    todo("git-core-nv.gitobj.kind_of_word")
+    match word
+        "blob"   => Some(GitKindBlob)
+        "tree"   => Some(GitKindTree)
+        "commit" => Some(GitKindCommit)
+        "tag"    => Some(GitKindTag)
+        _        => None
 
 // Do these bytes hash to this id?
 //
@@ -496,8 +732,7 @@ pub fn kind_of_word(word: Str) -> ?GitObjKind []
 // that did not check would carry the corruption into whatever it built.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn ok(o: GitOid, payload: Bytes) -> Bool
 //     gitobj.verify(o, GitKindBlob, payload)
 //
@@ -505,7 +740,7 @@ pub fn kind_of_word(word: Str) -> ?GitObjKind []
 //     println("whether a store answered the object it was asked for")
 // ```
 pub fn verify(o: GitOid, kind: GitObjKind, payload: Bytes) -> Bool []
-    todo("git-core-nv.gitobj.verify")
+    oid_eq(o, oid_of(kind, payload, o.algo))
 
 // The text a range names, as a string.
 //
@@ -513,8 +748,7 @@ pub fn verify(o: GitOid, kind: GitObjKind, payload: Bytes) -> Bool []
 // and wants three of its ten thousand names pays for three.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn name(e: GitTreeEntry, src: Bytes) -> Str
 //     gitobj.span_str(src, e.name_at, e.name_len)
 //
@@ -522,7 +756,7 @@ pub fn verify(o: GitOid, kind: GitObjKind, payload: Bytes) -> Bool []
 //     println("one name out of a tree")
 // ```
 pub fn span_str(src: Bytes, at: Int, len: Int) -> Str []
-    todo("git-core-nv.gitobj.span_str")
+    bytes.to_str(bytes.slice(src, at, at + len))
 
 // Is this mode one git writes?
 //
@@ -533,24 +767,22 @@ pub fn span_str(src: Bytes, at: Int, len: Int) -> Str []
 // `mode_is_canonical` is the narrower question.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println("${gitobj.mode_is_known(100644)}")
 // ```
 pub fn mode_is_known(mode: Int) -> Bool []
-    todo("git-core-nv.gitobj.mode_is_known")
+    mode_is_canonical(mode) or mode == 0o100664
 
 // Is this a mode git would write today?
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println("${gitobj.mode_is_canonical(100664)}")
 // ```
 pub fn mode_is_canonical(mode: Int) -> Bool []
-    todo("git-core-nv.gitobj.mode_is_canonical")
+    mode == 0o40000 or mode == 0o100644 or mode == 0o100755 or mode == 0o120000 or mode == 0o160000
 
 // Does this mode name a directory?
 //
@@ -559,13 +791,12 @@ pub fn mode_is_canonical(mode: Int) -> Bool []
 // `040000`, and a decimal literal `40000` is a different number.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn main() [io]
 //     println("${gitobj.mode_is_tree(16384)}")
 // ```
 pub fn mode_is_tree(mode: Int) -> Bool []
-    todo("git-core-nv.gitobj.mode_is_tree")
+    mode == 0o40000
 
 // Where a loose object sits under `objects/`, as a relative path.
 //
@@ -581,8 +812,7 @@ pub fn mode_is_tree(mode: Int) -> Bool []
 // to `unframe`.
 //
 // ```novo
-// use gitobj
-//
+// //
 // fn where_it_lives(o: GitOid) -> Str
 //     gitobj.loose_path(o)
 //
@@ -590,4 +820,174 @@ pub fn mode_is_tree(mode: Int) -> Bool []
 //     println("where a loose object is stored")
 // ```
 pub fn loose_path(o: GitOid) -> Str []
-    todo("git-core-nv.gitobj.loose_path")
+    let hex = oid_hex(o)
+    "objects/" + str.slice(hex, 0, 2) + "/" + str.slice(hex, 2, str.len(hex))
+
+// Hashing and parsing helpers.  None of these is public.
+
+fn digest(algo: GitHashAlgo, data: Bytes) -> Bytes
+    match algo
+        GitSha1   => hashing.sha1(data)
+        GitSha256 => hashing.sha256(data)
+
+fn hex_val(b: Int) -> Int
+    if b >= '0' and b <= '9'
+        return b - '0'
+    if b >= 'a' and b <= 'f'
+        return b - 'a' + 10
+    -1
+
+// A non-negative decimal number with no sign and no leading zero.
+fn decimal(s: Str) -> ?Int
+    let n = str.len(s)
+    if n == 0 or n > 18
+        return None
+    if n > 1 and str.byte_at_or(s, 0, 0) == '0'
+        return None
+    var v = 0
+    for i in 0..n
+        let c = str.byte_at_or(s, i, 0)
+        if c < '0' or c > '9'
+            return None
+        v = v * 10 + (c - '0')
+    Some(v)
+
+// The octal digits in `[from, to)` as a number.
+fn octal(b: Bytes, from: Int, to: Int) -> ?Int
+    if to <= from or to - from > 7
+        return None
+    var v = 0
+    for i in from..to
+        let c = bytes.byte_at(b, i) ?? 0
+        if c < '0' or c > '7'
+            return None
+        v = v * 8 + (c - '0')
+    Some(v)
+
+fn octal_str(n: Int) -> Str
+    if n == 0
+        return "0"
+    var out = ""
+    var v = n
+    while v > 0
+        out = str.from_byte('0' + v % 8) + out
+        v = v / 8
+    out
+
+// The id spelled in hex in `[from, to)`: 40 or 64 lowercase digits.
+fn hex_oid(b: Bytes, from: Int, to: Int) -> ?GitOid
+    let text = bytes.to_str(bytes.slice(b, from, to))
+    match str.len(text)
+        40 => oid_of_hex(text, GitSha1)
+        64 => oid_of_hex(text, GitSha256)
+        _  => None
+
+fn blank_signature() -> GitSignature
+    GitSignature { name_at: 0,
+        name_len: 0,
+        email_at: 0,
+        email_len: 0,
+        when_unix: 0,
+        tz_offset_minutes: 0 }
+
+// `NAME <EMAIL> SECONDS +HHMM` in `[from, to)`.
+fn signature(b: Bytes, from: Int, to: Int) -> ?GitSignature
+    let close = last_byte(b, '>', from, to)
+    let open = last_byte(b, '<', from, close)
+    if close < 0 or open < 0
+        return None
+    let tail = bytes.to_str(bytes.slice(b, close + 1, to))
+    let parts = str.split(tail, " ")
+    if list.len(parts) != 3 or parts[0] != ""
+        return None
+    let secs = match decimal(parts[1])
+        Some(s) => s
+        None    =>
+            return None
+    let tz = parts[2]
+    if str.len(tz) != 5
+        return None
+    let sign = str.byte_at_or(tz, 0, 0)
+    if sign != '+' and sign != '-'
+        return None
+    let hh = two_digits(tz, 1)
+    let mm = two_digits(tz, 3)
+    if hh < 0 or mm < 0
+        return None
+    let minutes = hh * 60 + mm
+    let signed = if sign == '-'
+        0 - minutes
+    else
+        minutes
+    let name_end = if open > from and bytes.byte_at(b, open - 1) == Some(' ')
+        open - 1
+    else
+        open
+    Some(GitSignature { name_at: from, name_len: name_end - from,
+                        email_at: open + 1, email_len: close - open - 1,
+                        when_unix: secs,
+                        tz_offset_minutes: signed })
+
+// The two decimal digits of `s` at `at` as a number, or -1.
+fn two_digits(s: Str, at: Int) -> Int
+    let a = str.byte_at_or(s, at, 0)
+    let b = str.byte_at_or(s, at + 1, 0)
+    if a < '0' or a > '9' or b < '0' or b > '9'
+        return -1
+    (a - '0') * 10 + (b - '0')
+
+// The last offset of byte `c` in `[from, to)`, or -1.
+fn last_byte(b: Bytes, c: Int, from: Int, to: Int) -> Int
+    var i = to - 1
+    while i >= from and i >= 0
+        if bytes.byte_at(b, i) == Some(c)
+            return i
+        i = i - 1
+    -1
+
+fn signature_line(key: Str, s: GitSignature, src: Bytes) -> Result<Bytes, GitObjFault>
+    let total = bytes.len(src)
+    if s.name_at < 0 or s.name_len < 0 or s.email_at < 0 or s.email_len < 0
+        return Err(GitTruncated(s.name_at, s.name_len))
+    if s.name_at + s.name_len > total or s.email_at + s.email_len > total
+        return Err(GitTruncated(s.name_at, s.name_len))
+    let m = if s.tz_offset_minutes < 0
+        0 - s.tz_offset_minutes
+    else
+        s.tz_offset_minutes
+    let sign = if s.tz_offset_minutes < 0
+        "-"
+    else
+        "+"
+    let tz = sign + str.pad_left(str.from_int(m / 60), 2, "0") + str.pad_left(str.from_int(m % 60), 2, "0")
+    Ok(bytes.concat([bytes.from_str(key + " "),
+                     bytes.slice(src, s.name_at, s.name_at + s.name_len),
+                     bytes.from_str(" <"),
+                     bytes.slice(src, s.email_at, s.email_at + s.email_len),
+                     bytes.from_str("> " + str.from_int(s.when_unix) + " " + tz + "\n")]))
+
+// Git's order between two tree entries: names byte by byte, a directory
+// as though its name ended in a slash.
+fn compare_entries(a: GitTreeEntry, b: GitTreeEntry, names: Bytes) -> Int
+    let shortest = if a.name_len < b.name_len
+        a.name_len
+    else
+        b.name_len
+    for i in 0..shortest
+        let x = bytes.byte_at(names, a.name_at + i) ?? 0
+        let y = bytes.byte_at(names, b.name_at + i) ?? 0
+        if x != y
+            return x - y
+    let x = if a.name_len > shortest
+        bytes.byte_at(names, a.name_at + shortest) ?? 0
+    else if mode_is_tree(a.mode)
+        '/'
+    else
+        0
+    let y = if b.name_len > shortest
+        bytes.byte_at(names, b.name_at + shortest) ?? 0
+    else if mode_is_tree(b.mode)
+        '/'
+    else
+        0
+    x - y

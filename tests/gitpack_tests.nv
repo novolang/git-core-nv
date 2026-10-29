@@ -1,9 +1,6 @@
 // gitpack_tests.nv — the request/answer loop, and the varint that is
 // not a varint.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: git-core-nv.gitpack.<fn>`.
-//
 // WHERE THE VECTORS CAME FROM.  Every number below is in git's own
 // `Documentation/technical/pack-format.txt` or in `packfile.c`: the
 // four-byte `PACK` signature, versions 2 and 3, the reserved type 5,

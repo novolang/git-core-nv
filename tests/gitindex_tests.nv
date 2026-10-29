@@ -1,9 +1,6 @@
 // gitindex_tests.nv — the stat cache, and the second nobody can tell
 // apart.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: git-core-nv.gitindex.<fn>`.
-//
 // WHERE THE VECTORS CAME FROM.  The signature `DIRC`, the versions 2,
 // 3 and 4, the stage numbers 0..3 and the racy-clean rule are git's own
 // `Documentation/technical/index-format.txt` and `read-cache.c`.  The

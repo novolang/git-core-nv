@@ -1,9 +1,6 @@
 // gitref_tests.nv — a ref name is a file path, and the loose file
 // wins.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: git-core-nv.gitref.<fn>`.
-//
 // WHERE THE VECTORS CAME FROM.  The names below are git's own
 // `t/t1402-check-ref-format.sh` cases — the ones its suite asserts are
 // refused, and the ones it asserts are accepted.  Each one is a rule in

@@ -1,9 +1,6 @@
 // gitignore_tests.nv — the grammar that is not a glob, and the blob
 // diff beside it.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: git-core-nv.<module>.<fn>`.
-//
 // WHERE THE VECTORS CAME FROM.  The pattern pairs below are git's own
 // `t/t0008-ignores.sh` shapes: an anchored pattern against an unanchored
 // one, a negation after an exclusion, and a directory exclusion that

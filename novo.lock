@@ -4,8 +4,8 @@
 source = "registry"
 url = "https://registry.novo-lang.org"
 req = "^0.1.1"
-version = "0.1.3"
-hash = "b0bf3b342541097171db05e4fb7e0000b023bee24040eb5476398beeb9176d35"
+version = "0.1.7"
+hash = "c379e61661ab8e15a2058253f86c6f86d31b697ff1c0f060c176ea30dd45c4c5"
 
 [diff-nv]
 source = "registry"
@@ -17,9 +17,9 @@ hash = "07600866c19f6d8192aa16b9b15aaf57019f6af8274d5ff4746a99b493c0289b"
 [flate-nv]
 source = "registry"
 url = "https://registry.novo-lang.org"
-req = "^0.0.2"
-version = "0.0.2"
-hash = "94526969eb11b1c539e1eaad561a1036c127902eb4d4c467f9c12fc098e4790c"
+req = "^0.1.0"
+version = "0.1.0"
+hash = "819c661d01f51e8c7174485d8e1c5903f8078115353390b657f4fe888b262c94"
 
 [unicode-nv]
 source = "registry"

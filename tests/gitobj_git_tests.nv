@@ -1,0 +1,359 @@
+// gitobj_git_tests.nv — the object format against the git installed on the machine that
+// wrote this file.
+//
+// Written by `python3 tools/gen_objects.py`.  Every object below was written
+// by git, in a repository of each object format, and every expectation is
+// what git itself reports for it: ids from `git hash-object`, tree entries
+// from `git ls-tree`, commit fields from `git log`.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use gitobj
+
+fn raw(h: Str) -> Bytes
+    bytes.from_hex(h) ?? bytes.zeros(0)
+
+fn algo_of(name: Str) -> GitHashAlgo
+    if name == "sha256"
+        GitSha256
+    else
+        GitSha1
+
+fn kind_of(name: Str) -> GitObjKind
+    gitobj.kind_of_word(name) ?? GitKindBlob
+
+@test
+fn test_blob_ids_are_what_git_hash_object_prints() [io]
+    test.case("sha1 blob of 0 bytes")
+    let p = raw("")
+    let p = raw("")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 0)
+        Err(_) => test.assert(false)
+    test.case("sha1 blob of 6 bytes")
+    let p = raw("68656c6c6f0a")
+    let p = raw("68656c6c6f0a")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "ce013625030ba8dba906f756967f9e9ca394464a")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 6)
+        Err(_) => test.assert(false)
+    test.case("sha1 blob of 15 bytes")
+    let p = raw("61006200ff61006200ff61006200ff")
+    let p = raw("61006200ff61006200ff61006200ff")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "5641363ae0a1f41cb2e7731ec38302f6328888b7")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 15)
+        Err(_) => test.assert(false)
+    test.case("sha1 blob of 1024 bytes")
+    let p = raw("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    let p = raw("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "c8b49c8cd518e58491924bfc364ff26e01a85009")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 1024)
+        Err(_) => test.assert(false)
+    test.case("sha1 blob of 21 bytes")
+    let p = raw("6e6f206e65776c696e652061742074686520656e64")
+    let p = raw("6e6f206e65776c696e652061742074686520656e64")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "cd77cc65c9e859d32e276fcc186f4e8971de74be")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 21)
+        Err(_) => test.assert(false)
+    test.case("sha1 blob of 12 bytes")
+    let p = raw("636166c3a920c3bc6265720a")
+    let p = raw("636166c3a920c3bc6265720a")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha1"))
+    test.assert_eq_str(gitobj.oid_hex(o), "a55a2224087db77d40a79905f40b96262730835a")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 12)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 0 bytes")
+    let p = raw("")
+    let p = raw("")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 0)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 6 bytes")
+    let p = raw("68656c6c6f0a")
+    let p = raw("68656c6c6f0a")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 6)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 15 bytes")
+    let p = raw("61006200ff61006200ff61006200ff")
+    let p = raw("61006200ff61006200ff61006200ff")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "bc6136d16ae4be4cbd08c2e3fd6023f3a0496f80cfc125c08c525c776b54f2e9")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 15)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 1024 bytes")
+    let p = raw("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    let p = raw("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "4903eaa407de38149fd5defa81fc26f2ed265df3b87bcb2fed6c90878226327e")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 1024)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 21 bytes")
+    let p = raw("6e6f206e65776c696e652061742074686520656e64")
+    let p = raw("6e6f206e65776c696e652061742074686520656e64")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "d5b67536d6bcf158f339e72c7086fc3ad3798ef6b96d654e41bfac1ef022848f")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 21)
+        Err(_) => test.assert(false)
+    test.case("sha256 blob of 12 bytes")
+    let p = raw("636166c3a920c3bc6265720a")
+    let p = raw("636166c3a920c3bc6265720a")
+    let o = gitobj.oid_of(GitKindBlob, p, algo_of("sha256"))
+    test.assert_eq_str(gitobj.oid_hex(o), "ac4e6abce46e8fd204c471f70088680f1bc9a3b1991e42c8925f49e14ce53d64")
+    test.assert(gitobj.verify(o, GitKindBlob, p))
+    match gitobj.unframe(gitobj.framed(GitKindBlob, p))
+        Ok(f)  => test.assert_eq(f.payload_len, 12)
+        Err(_) => test.assert(false)
+
+fn octal(n: Int) -> Str
+    if n == 0
+        return "0"
+    var out = ""
+    var v = n
+    while v > 0
+        out = str.from_byte('0' + v % 8) + out
+        v = v / 8
+    out
+
+fn tree_listing(payload: Bytes, algo: GitHashAlgo) -> [Str]
+    match gitobj.parse_tree(payload, algo)
+        Err(e) => [e.message()]
+        Ok(t)  =>
+            var lines: [Str] = []
+            for e in t.entries
+                list.push(lines,
+                    "${octal(e.mode)} ${gitobj.oid_hex(e.oid)}\t${gitobj.span_str(payload, e.name_at, e.name_len)}")
+            lines
+
+@test
+fn test_trees_parse_to_what_git_ls_tree_prints_and_write_back_byte_for_byte() [io]
+    test.case("sha1 tree of 8 entries")
+    let p = raw("31303036343420666f6f2d62617200587be6b4c3f93f93c489c0111bba5596147a26cb343030303020666f6f2e6400318316728cdbb0a6ea23d2c1c3e9e7d3b7e082d431303036343420666f6f2e74787400587be6b4c3f93f93c489c0111bba5596147a26cb343030303020666f6f00318316728cdbb0a6ea23d2c1c3e9e7d3b7e082d431303036343420666f6f3000587be6b4c3f93f93c489c0111bba5596147a26cb313230303030206c696e6b00587be6b4c3f93f93c489c0111bba5596147a26cb3130303735352072756e2e736800587be6b4c3f93f93c489c0111bba5596147a26cb313630303030207375626d6f64001111111111111111111111111111111111111111")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTree, p, algo_of("sha1"))),
+        "cf3359853395a004f3f667cb7185accbe6e90c98")
+    let got = tree_listing(p, algo_of("sha1"))
+    test.assert_eq(list.len(got), 8)
+    test.assert_eq_str(got[0], "100644 587be6b4c3f93f93c489c0111bba5596147a26cb\tfoo-bar")
+    test.assert_eq_str(got[1], "40000 318316728cdbb0a6ea23d2c1c3e9e7d3b7e082d4\tfoo.d")
+    test.assert_eq_str(got[2], "100644 587be6b4c3f93f93c489c0111bba5596147a26cb\tfoo.txt")
+    test.assert_eq_str(got[3], "40000 318316728cdbb0a6ea23d2c1c3e9e7d3b7e082d4\tfoo")
+    test.assert_eq_str(got[4], "100644 587be6b4c3f93f93c489c0111bba5596147a26cb\tfoo0")
+    test.assert_eq_str(got[5], "120000 587be6b4c3f93f93c489c0111bba5596147a26cb\tlink")
+    test.assert_eq_str(got[6], "100755 587be6b4c3f93f93c489c0111bba5596147a26cb\trun.sh")
+    test.assert_eq_str(got[7], "160000 1111111111111111111111111111111111111111\tsubmod")
+    match gitobj.parse_tree(p, algo_of("sha1"))
+        Err(_) => test.assert(false)
+        Ok(t)  =>
+            test.assert(gitobj.entries_sorted(t, p))
+            test.assert(gitobj.serialise_tree(t, p) == Ok(p))
+    test.case("sha256 tree of 8 entries")
+    let p = raw("31303036343420666f6f2d6261720014f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f343030303020666f6f2e640044475e438d060ef9302539ccd20d2cfc85cc7450ce80805232baa14453a0b7cb31303036343420666f6f2e7478740014f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f343030303020666f6f0044475e438d060ef9302539ccd20d2cfc85cc7450ce80805232baa14453a0b7cb31303036343420666f6f300014f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f313230303030206c696e6b0014f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f3130303735352072756e2e73680014f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f313630303030207375626d6f64001111111111111111111111111111111111111111111111111111111111111111")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTree, p, algo_of("sha256"))),
+        "f25b9d057993b7db656e8ee5f070d2a676f976420c412eed4c1ae20de446f901")
+    let got = tree_listing(p, algo_of("sha256"))
+    test.assert_eq(list.len(got), 8)
+    test.assert_eq_str(got[0], "100644 14f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f\tfoo-bar")
+    test.assert_eq_str(got[1], "40000 44475e438d060ef9302539ccd20d2cfc85cc7450ce80805232baa14453a0b7cb\tfoo.d")
+    test.assert_eq_str(got[2], "100644 14f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f\tfoo.txt")
+    test.assert_eq_str(got[3], "40000 44475e438d060ef9302539ccd20d2cfc85cc7450ce80805232baa14453a0b7cb\tfoo")
+    test.assert_eq_str(got[4], "100644 14f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f\tfoo0")
+    test.assert_eq_str(got[5], "120000 14f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f\tlink")
+    test.assert_eq_str(got[6], "100755 14f5162e2fe3d240d0d37aaab0f90e4af9a7cfa79639f3bab005b5bfb4174d9f\trun.sh")
+    test.assert_eq_str(got[7], "160000 1111111111111111111111111111111111111111111111111111111111111111\tsubmod")
+    match gitobj.parse_tree(p, algo_of("sha256"))
+        Err(_) => test.assert(false)
+        Ok(t)  =>
+            test.assert(gitobj.entries_sorted(t, p))
+            test.assert(gitobj.serialise_tree(t, p) == Ok(p))
+
+fn commit_summary(payload: Bytes) -> Str
+    match gitobj.parse_commit(payload)
+        Err(e) => e.message()
+        Ok(c)  =>
+            let a = c.author
+            let m = c.committer
+            "${gitobj.span_str(payload, a.name_at, a.name_len)}|${gitobj.span_str(payload, a.email_at, a.email_len)}|${a.when_unix}|${a.tz_offset_minutes}|${gitobj.span_str(payload, m.name_at, m.name_len)}|${gitobj.span_str(payload, m.email_at, m.email_len)}|${m.when_unix}|${m.tz_offset_minutes}|${list.len(c.parents)}|${list.len(c.extra_headers)}"
+
+@test
+fn test_commits_parse_to_what_git_log_prints_and_write_back_byte_for_byte() [io]
+    test.case("sha1 commit 7b9a688a69")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a66697273740a0a626f6479206c696e650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "7b9a688a69676d7052a91ed0bdf565f2601000f7")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha1 commit 628b91528a")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a706172656e7420376239613638386136393637366437303532613931656430626466353635663236303130303066370a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a7365636f6e640a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "628b91528a04ff376216afca889dcaa5529778ba")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|1|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha1 commit f940d00abc")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a706172656e7420376239613638386136393637366437303532613931656430626466353635663236303130303066370a706172656e7420363238623931353238613034666633373632313661666361383839646361613535323937373862610a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a6d657267650a0a74776f20706172656e74730a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "f940d00abcdd708b97a344bffa3295ee449e658c")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|2|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha1 commit 1d2ffc316d")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "1d2ffc316defb3fb467bba8b8bdb11c6217aeb49")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha1 commit c5596edc31")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a656e636f64696e672049534f2d383835392d310a677067736967202d2d2d2d2d424547494e20504750205349474e41545552452d2d2d2d2d0a200a206162630a206465660a202d2d2d2d2d454e4420504750205349474e41545552452d2d2d2d2d0a0a7369676e6564206d6573736167650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "c5596edc31181351b6eb38e13f7aeb0fddb2d042")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|2")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha1 commit 18fa690e26")
+    let p = raw("7472656520636633333539383533333935613030346633663636376362373138356163636265366539306339380a617574686f722041203c623e2043203c6140782e793e2035202b303030300a636f6d6d697474657220203c6540782e793e2037202d313230300a0a6d")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha1"))),
+        "18fa690e2655e18e26a26478aa64442b456c17f0")
+    test.assert_eq_str(commit_summary(p), "A <b> C|a@x.y|5|0||e@x.y|7|-720|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit 2503759211")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a66697273740a0a626f6479206c696e650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "2503759211946372f2152e93a52174fb05c76e493f66cc110c3d160fa45d2221")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit 079f7e2954")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a706172656e7420323530333735393231313934363337326632313532653933613532313734666230356337366534393366363663633131306333643136306661343564323232310a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a7365636f6e640a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "079f7e29543b17c1f97a340af55a1d390827d8035927880e95f00cf0ab42769b")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|1|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit 13bb5571b8")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a706172656e7420323530333735393231313934363337326632313532653933613532313734666230356337366534393366363663633131306333643136306661343564323232310a706172656e7420303739663765323935343362313763316639376133343061663535613164333930383237643830333539323738383065393566303063663061623432373639620a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a6d657267650a0a74776f20706172656e74730a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "13bb5571b801608938cde6c57a278f69427b58c860815df01145f7ed3d32f719")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|2|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit eee6c52216")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "eee6c52216e5e620e12ef892ea38798ec1e3d65419a2775df9d7b02f49eebf19")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit dd18cf825e")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a617574686f7220416461204c6f76656c616365203c616461406578616d706c652e6f72673e2031373030303030303030202b303130300a636f6d6d697474657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a656e636f64696e672049534f2d383835392d310a677067736967202d2d2d2d2d424547494e20504750205349474e41545552452d2d2d2d2d0a200a206162630a206465660a202d2d2d2d2d454e4420504750205349474e41545552452d2d2d2d2d0a0a7369676e6564206d6573736167650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "dd18cf825e6d086dd63123ffdf5d94518007841d1e307cf7bad8dfd7d03687db")
+    test.assert_eq_str(commit_summary(p),
+        "Ada Lovelace|ada@example.org|1700000000|60|Charles Babbage|cb@example.org|1700003600|-330|0|2")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+    test.case("sha256 commit 274761d323")
+    let p = raw("7472656520663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a617574686f722041203c623e2043203c6140782e793e2035202b303030300a636f6d6d697474657220203c6540782e793e2037202d313230300a0a6d")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindCommit, p, algo_of("sha256"))),
+        "274761d3231bce9c4ed3d6a21048b522e53e5161c3b4d8c5fd9ad988a400c7b8")
+    test.assert_eq_str(commit_summary(p), "A <b> C|a@x.y|5|0||e@x.y|7|-720|0|0")
+    match gitobj.parse_commit(p)
+        Err(_) => test.assert(false)
+        Ok(c)  => test.assert(gitobj.serialise_commit(c, p) == Ok(p))
+
+fn tag_summary(payload: Bytes) -> Str
+    match gitobj.parse_tag(payload)
+        Err(e) => e.message()
+        Ok(t)  =>
+            let who = match t.tagger
+                Some(s) => gitobj.span_str(payload, s.name_at, s.name_len)
+                None    => "-"
+            "${gitobj.oid_hex(t.target)}|${gitobj.kind_word(t.target_kind)}|${gitobj.span_str(payload, t.name_at, t.name_len)}|${who}"
+
+@test
+fn test_tags_parse_to_what_git_wrote() [io]
+    test.case("sha1 tag v1")
+    let p = raw("6f626a65637420376239613638386136393637366437303532613931656430626466353635663236303130303066370a7479706520636f6d6d69740a7461672076310a74616767657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a72656c65617365206f6e650a0a6e6f7465730a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha1"))),
+        "2a0234d708dad9b33c4803d3f1b040b02b1a82c1")
+    test.assert_eq_str(tag_summary(p), "7b9a688a69676d7052a91ed0bdf565f2601000f7|commit|v1|Charles Babbage")
+    test.case("sha1 tag ancient")
+    let p = raw("6f626a65637420376239613638386136393637366437303532613931656430626466353635663236303130303066370a7479706520636f6d6d69740a74616720616e6369656e740a0a6e6f2074616767657220686572650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha1"))),
+        "9989facdacbdae5f3972075a7225c4ef4b72809f")
+    test.assert_eq_str(tag_summary(p), "7b9a688a69676d7052a91ed0bdf565f2601000f7|commit|ancient|-")
+    test.case("sha1 tag treetag")
+    let p = raw("6f626a65637420636633333539383533333935613030346633663636376362373138356163636265366539306339380a7479706520747265650a74616720747265657461670a7461676765722054203c7440782e793e2039202b303230300a0a6d0a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha1"))),
+        "16e9157ee918f87fdc4edd69314e8986f6967059")
+    test.assert_eq_str(tag_summary(p), "cf3359853395a004f3f667cb7185accbe6e90c98|tree|treetag|T")
+    test.case("sha256 tag v1")
+    let p = raw("6f626a65637420323530333735393231313934363337326632313532653933613532313734666230356337366534393366363663633131306333643136306661343564323232310a7479706520636f6d6d69740a7461672076310a74616767657220436861726c65732042616262616765203c6362406578616d706c652e6f72673e2031373030303033363030202d303533300a0a72656c65617365206f6e650a0a6e6f7465730a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha256"))),
+        "76e7e1c83a8b3e1d86618e7f6a7de4edfe71834d458b16d32185a281d667d36a")
+    test.assert_eq_str(tag_summary(p),
+        "2503759211946372f2152e93a52174fb05c76e493f66cc110c3d160fa45d2221|commit|v1|Charles Babbage")
+    test.case("sha256 tag ancient")
+    let p = raw("6f626a65637420323530333735393231313934363337326632313532653933613532313734666230356337366534393366363663633131306333643136306661343564323232310a7479706520636f6d6d69740a74616720616e6369656e740a0a6e6f2074616767657220686572650a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha256"))),
+        "a0aee006371233fcdeae2a73eac50d4e160d5c63bd4e6385c7136f00ccea1d68")
+    test.assert_eq_str(tag_summary(p),
+        "2503759211946372f2152e93a52174fb05c76e493f66cc110c3d160fa45d2221|commit|ancient|-")
+    test.case("sha256 tag treetag")
+    let p = raw("6f626a65637420663235623964303537393933623764623635366538656535663037306432613637366639373634323063343132656564346331616532306465343436663930310a7479706520747265650a74616720747265657461670a7461676765722054203c7440782e793e2039202b303230300a0a6d0a")
+    test.assert_eq_str(gitobj.oid_hex(gitobj.oid_of(GitKindTag, p, algo_of("sha256"))),
+        "b431c2f0e3bd214ea7dea336d34c93bebb8b38c149dd20bbfecb3d89ad53fbe6")
+    test.assert_eq_str(tag_summary(p),
+        "f25b9d057993b7db656e8ee5f070d2a676f976420c412eed4c1ae20de446f901|tree|treetag|T")

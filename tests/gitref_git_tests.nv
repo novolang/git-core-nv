@@ -1,0 +1,522 @@
+// gitref_git_tests.nv — the reference grammar against the git installed on the machine
+// that wrote this file.
+//
+// Written by `python3 tools/gen_refs.py`.  Ref names are judged by `git
+// check-ref-format`, packed-refs and loose ref files are the ones git wrote,
+// and short names are expanded and shortened the way `git rev-parse` and
+// `git for-each-ref` do.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use gitobj
+use gitref
+
+fn name_of(hex: Str) -> Str
+    bytes.to_str(bytes.from_hex(hex) ?? bytes.zeros(0))
+
+fn mk(name: Str, target: Str, peeled: Str) -> GitRef
+    let p = gitobj.oid_of_hex(peeled, GitSha1)
+    if str.starts_with(target, "ref:")
+        GitRef { name: name,
+            target: GitRefSymbolic(str.slice(target, 4, str.len(target))),
+            peeled: p }
+    else
+        GitRef { name: name,
+            target: GitRefDirect(gitobj.oid_of_hex(target, GitSha1) ?? gitobj.null_oid(GitSha1)),
+            peeled: p }
+
+fn verdicts() -> [(Str, Bool)]
+    [
+        (name_of("726566732f68656164732f6d61696e"), true),
+        (name_of("48454144"), true),
+        (name_of("726566732f746167732f76312e302e30"), true),
+        (name_of("726566732f68656164732f612f622f63"), true),
+        (name_of("726566732f68656164732f666561747572652d785f31"), true),
+        (name_of("726566732f68656164732f2e2e2f2e2e2f6574632f706173737764"), false),
+        (name_of("726566732f68656164732f2e68696464656e"), false),
+        (name_of("726566732f68656164732f612e6c6f636b"), false),
+        (name_of("726566732f68656164732f612e6c6f636b2f62"), false),
+        (name_of("726566732f68656164732f612f2e62"), false),
+        (name_of("726566732f68656164732f612e2e62"), false),
+        (name_of("726566732f68656164732f612062"), false),
+        (name_of("726566732f68656164732f617e31"), false),
+        (name_of("726566732f68656164732f615e"), false),
+        (name_of("726566732f68656164732f613a62"), false),
+        (name_of("726566732f68656164732f613f"), false),
+        (name_of("726566732f68656164732f612a"), false),
+        (name_of("726566732f68656164732f615b305d"), false),
+        (name_of("726566732f68656164732f615c62"), false),
+        (name_of("726566732f68656164732f61407b317d"), false),
+        (name_of("40"), false),
+        (name_of("726566732f68656164732f40"), true),
+        (name_of("726566732f68656164732f614062"), true),
+        (name_of("2f726566732f68656164732f61"), false),
+        (name_of("726566732f68656164732f612f"), false),
+        (name_of("726566732f68656164732f2f61"), false),
+        (name_of("726566732f68656164732f612e"), false),
+        (name_of("726566732f68656164732f2e"), false),
+        (name_of("726566732f68656164732f2e2e"), false),
+        (name_of(""), false),
+        (name_of("61"), true),
+        (name_of("612f62"), true),
+        (name_of("612f622f632e6c6f636b"), false),
+        (name_of("726566732f68656164732fc3a974c3a9"), true),
+        (name_of("726566732f68656164732f617f62"), false),
+        (name_of("726566732f68656164732f610162"), false),
+        (name_of("726566732f68656164732f610962"), false),
+        (name_of("726566732f68656164732f6c6f636b"), true),
+        (name_of("726566732f68656164732f2e6c6f636b"), false),
+        (name_of("726566732f68656164732f782e6c6f636b78"), true),
+        (name_of("726566732f68656164732f612e2e2e62"), false),
+        (name_of("726566732f68656164732f7b617d"), true),
+        (name_of("726566732f68656164732f61407b"), false),
+        (name_of("726566732f68656164732f407b"), false),
+        (name_of("726566732f68656164732f2d61"), true),
+        (name_of("726566732f68656164732f612d"), true),
+        (name_of("726566732f746167732f76312e302e302e"), false),
+        (name_of("726566732f68656164732f5c6b3f5f6b6f303a5e"), false),
+        (name_of("726566732f68656164732f7d2f2f2e"), false),
+        (name_of("726566732f68656164732fc3a9317e305b"), false),
+        (name_of("726566732f68656164732f2e4040407b2f2f"), false),
+        (name_of("5f2a"), false),
+        (name_of("726566732f68656164732f2e2e3f"), false),
+        (name_of("726566732f68656164732f63"), true),
+        (name_of("726566732f68656164732f3f6f6b5d2e63632a2d"), false),
+        (name_of("30205b5e632e6c6f636b"), false),
+        (name_of("6f5e632f2f3f2d61"), false),
+        (name_of("726566732f68656164732f2e2e5e5d5d2f3a2f2f"), false),
+        (name_of("726566732f68656164732f6c1f2e7e2e2e5b637f"), false),
+        (name_of("425f3161404042"), true),
+        (name_of("3f402f2e3f1f3f39"), false),
+        (name_of("726566732f68656164732f303a6b427b"), false),
+        (name_of("726566732f68656164732f7e"), false),
+        (name_of("6b"), true),
+        (name_of("726566732f68656164732f2e2e632e"), false),
+        (name_of("726566732f68656164732f3f3a5f6c402d2d393f"), false),
+        (name_of("726566732f68656164732f415b3a411f615f1f41"), false),
+        (name_of("613a"), false),
+        (name_of("726566732f68656164732f635c7b"), false),
+        (name_of("42c3a9397b616c417b6c"), true),
+        (name_of("726566732f68656164732f6242"), true),
+        (name_of("41635d"), true),
+        (name_of("726566732f68656164732fc3a91f407b1f2f317f"), false),
+        (name_of("2a7f"), false),
+        (name_of("726566732f68656164732f2d09"), false),
+        (name_of("631f626c"), false),
+        (name_of("726566732f68656164732f6b5c6f2e2f2f"), false),
+        (name_of("726566732f68656164732f311f6f7f"), false),
+        (name_of("726566732f68656164732f3a"), false),
+        (name_of("206c"), false),
+        (name_of("5b7f"), false),
+        (name_of("7e2e"), false),
+        (name_of("726566732f68656164732f5b2e2e7b6f3a7e4261"), false),
+        (name_of("62312f2e2e40"), false),
+        (name_of("726566732f68656164732f092e2e"), false),
+        (name_of("726566732f68656164732f61407dc3a92a42"), false),
+        (name_of("726566732f68656164732f6f2f2f2f6b2f2f5b20"), false),
+        (name_of("1f614163"), false),
+        (name_of("2f"), false),
+        (name_of("726566732f68656164732f2e2e1f5d317e"), false),
+        (name_of("5b7d6b315f6363"), false),
+        (name_of("726566732f68656164732f63407d61"), true),
+        (name_of("726566732f68656164732f3f2a"), false),
+        (name_of("726566732f68656164732f7f405f403a5e7d2e2e6c"), false),
+        (name_of("202e20393f20632a"), false),
+        (name_of("726566732f68656164732f302e5b3a201f1f2e2e2d09"), false),
+        (name_of("726566732f68656164732f3a627f5e5d"), false),
+        (name_of("726566732f68656164732f6b5d7e3f2e6c6f636b3a7f3a632e"), false),
+        (name_of("726566732f68656164732f2f2f316c625b"), false),
+        (name_of("5e6b2e2e407b7f20"), false),
+        (name_of("726566732f68656164732f6f2e2f62426b2f2f2e2e1f2e2e"), false),
+        (name_of("726566732f68656164732f2e2e2f2f2e7b"), false),
+        (name_of("726566732f68656164732f7b61"), true),
+        (name_of("726566732f68656164732f5f402e7d2d2e6c6f636b"), false),
+        (name_of("726566732f68656164732f2d6140407b2e6b"), false),
+        (name_of("726566732f68656164732f20407b5d202f2f2f402e"), false),
+        (name_of("6f7b"), true),
+        (name_of("726566732f68656164732f20"), false),
+        (name_of("726566732f68656164732f5d2e2e31c3a9316b412d"), false),
+        (name_of("726566732f68656164732f207d613963407b5b6c"), false),
+        (name_of("726566732f68656164732f7e6b3a5cc3a9"), false),
+        (name_of("726566732f68656164732f2f2f09626f6f5b6c6c5d"), false),
+        (name_of("726566732f68656164732f5f635b7e421f42407b2e6c6f636bc3a9"), false),
+        (name_of("726566732f68656164732f1f2e2e407b7b"), false),
+        (name_of("726566732f68656164732f2a2e6c6f636b5b"), false),
+        (name_of("726566732f68656164732f1f30316f2d7d6b"), false),
+        (name_of("632e"), false),
+        (name_of("726566732f68656164732f412e7d412f2e7e5d6f"), false),
+        (name_of("726566732f68656164732f612e397d7d635f6c7b"), true),
+        (name_of("726566732f68656164732fc3a9"), true),
+        (name_of("726566732f68656164732f2e403f7b7f"), false),
+        (name_of("726566732f68656164732f6f"), true),
+        (name_of("726566732f68656164732f2f622d"), false),
+        (name_of("726566732f68656164732f5f5f4231205e2e2e2e6c6f636b2f2e"), false),
+        (name_of("2e6c093a2e6c6f636b5b3fc3a939"), false),
+        (name_of("415b6361093f6309"), false),
+        (name_of("407b6341413a2e7b3a39"), false),
+        (name_of("726566732f68656164732f312e2f2f405b5c2a407b7e5b"), false),
+        (name_of("726566732f68656164732f4220"), false),
+        (name_of("c3a962"), true),
+        (name_of("6c1f7f"), false),
+        (name_of("30"), true),
+        (name_of("726566732f68656164732f395e6c423a3120"), false),
+        (name_of("726566732f68656164732f2a410930621f2a205d"), false),
+        (name_of("726566732f68656164732f1f2e6c6f636b"), false),
+        (name_of("726566732f68656164732f3a2e6c6f636b2e2e20632e2e2a5f7e2d"), false),
+        (name_of("09397d"), false),
+        (name_of("2e"), false),
+        (name_of("612e2f2f6f2a"), false),
+        (name_of("726566732f68656164732f422d62407b616c30"), false),
+        (name_of("726566732f68656164732f2d2a"), false),
+        (name_of("09427d2e6c6f636b"), false),
+        (name_of("726566732f68656164732f407b09c3a963635e2a2f6130"), false),
+        (name_of("726566732f68656164732f5c5c2f2f2e2e2e31407b092f2f"), false),
+        (name_of("726566732f68656164732f392f407b"), false),
+        (name_of("726566732f68656164732f63402f2f3a6f2e2e63205d"), false),
+        (name_of("726566732f68656164732f7b42"), true),
+        (name_of("726566732f68656164732f622e5e6c6309407b2f2f2e2e"), false),
+        (name_of("726566732f68656164732f422e6c6f636b2f2e2e42"), false),
+        (name_of("5f3f"), false),
+        (name_of("726566732f68656164732f7b5b633961096b"), false),
+        (name_of("726566732f68656164732f09"), false),
+        (name_of("5c5d2d422e7e42"), false),
+        (name_of("412e6c6f636b7f09307b422d"), false),
+        (name_of("62"), true),
+        (name_of("726566732f68656164732f5f"), true),
+        (name_of("726566732f68656164732f5b39"), false),
+        (name_of("5f7d632e6f1fc3a9"), false),
+        (name_of("2e2ec3a9"), false),
+        (name_of("726566732f68656164732f412d42203031"), false),
+        (name_of("726566732f68656164732f2a6c402e"), false),
+        (name_of("726566732f68656164732f313f2e5f2f1f7fc3a96262"), false),
+        (name_of("5c612e6c6f636b7f095f7f2a"), false),
+        (name_of("726566732f68656164732f7e7d315d7b407b31"), false),
+        (name_of("7e6263c3a9"), false),
+        (name_of("6bc3a97b63312ac3a92f2f2e5c"), false),
+        (name_of("726566732f68656164732f1f405d2e5e61"), false),
+        (name_of("726566732f68656164732f2a2a"), false),
+        (name_of("2e20"), false),
+        (name_of("726566732f68656164732f615f39635c2f2f6331"), false),
+        (name_of("302a2e7e407b637d302e6c6f636b"), false),
+        (name_of("726566732f68656164732f6b625b2e6b203a614263"), false),
+        (name_of("315d7f"), false),
+        (name_of("726566732f68656164732f2e6c6f636b63397b2e5c09c3a95f3a"), false),
+        (name_of("726566732f68656164732f40c3a92f"), false),
+        (name_of("726566732f68656164732f2e6c6f636b2e6c6f636b"), false),
+        (name_of("6c"), true),
+        (name_of("3a627b5c2e"), false),
+        (name_of("726566732f68656164732f632d612d5e616363"), false),
+        (name_of("621f63407b2a633063"), false),
+        (name_of("726566732f68656164732f426b7f2fc3a97f632e6c"), false),
+        (name_of("726566732f68656164732f5c2ac3a9414220206c2e6c6f636b"), false),
+        (name_of("5e40"), false),
+        (name_of("726566732f68656164732f2a2a310931406f413f"), false),
+        (name_of("39"), true),
+        (name_of("726566732f68656164732f42"), true),
+        (name_of("7e"), false),
+        (name_of("726566732f68656164732f623f"), false),
+        (name_of("726566732f68656164732f3a5b2e6c6f636b5b5e5b7d2f2f20"), false),
+        (name_of("726566732f68656164732fc3a9637bc3a92f2f2f6f7f"), false),
+        (name_of("2a"), false),
+        (name_of("726566732f68656164732fc3a96f6c7d5c201f2f2f402e"), false),
+        (name_of("726566732f68656164732f2e6c6f636b6fc3a92e6c6f636b2e2e7e2e"), false),
+        (name_of("726566732f68656164732f2e6c6f636b096b42"), false),
+        (name_of("726566732f68656164732f5b3a5e3a"), false),
+        (name_of("726566732f68656164732f2e6c6f636b407b2e6c3a407b6142"), false),
+        (name_of("726566732f68656164732f6b2f2f2f41"), false),
+        (name_of("5b"), false),
+        (name_of("2a7e09406c7f2e632f2f"), false),
+        (name_of("5d61616b2e6c6f636b2f611f"), false),
+        (name_of("2a5f6f312f2f6c2a"), false),
+        (name_of("5b2e6c6f636b612e6c6f636b2a7e1fc3a9"), false),
+        (name_of("726566732f68656164732f427e6f2e2e3f7d206b39"), false),
+        (name_of("726566732f68656164732f2e42"), false),
+        (name_of("726566732f68656164732f617b7d2a"), false),
+        (name_of("726566732f68656164732f6b7f2e2e2e6240632e2e6b"), false),
+        (name_of("1f2e5d"), false),
+        (name_of("2f2d"), false),
+        (name_of("6b7e5d"), false),
+        (name_of("2f2f2f5c6b635d635b31"), false),
+        (name_of("726566732f68656164732f1f396342637e"), false),
+        (name_of("3a2e2e615d6330316b7d7f"), false),
+        (name_of("726566732f68656164732f2f"), false),
+        (name_of("726566732f68656164732f5d5d62"), true),
+        (name_of("726566732f68656164732f094041316b42"), false),
+        (name_of("312f632a2f3a5d2e5d"), false),
+        (name_of("2f2f61"), false),
+        (name_of("726566732f68656164732f612e6c6f636b6f40407b6f5c6b63"), false),
+        (name_of("726566732f68656164732f6c2f2f"), false),
+        (name_of("5f2e6c6f636b2a2d407b"), false),
+        (name_of("726566732f68656164732f2a407b31633a5b6b407b3a"), false),
+        (name_of("7e40c3a9"), false),
+        (name_of("726566732f68656164732f312e3a6f41422e2f2f3f"), false),
+        (name_of("726566732f68656164732f2e63395e"), false),
+        (name_of("726566732f68656164732f2d7e09"), false),
+        (name_of("303f41632d2e"), false),
+        (name_of("5c7d2e2e2e6c6f636b42305e"), false),
+        (name_of("726566732f68656164732f6f5d63c3a963"), true),
+        (name_of("726566732f68656164732f7e62407b632d"), false),
+        (name_of("63632e2f396c6b"), true),
+        (name_of("726566732f68656164732f2e1f5e"), false),
+        (name_of("726566732f68656164732f6c2e2e5c1f"), false),
+        (name_of("726566732f68656164732f5f2031312a2e7f2a"), false),
+        (name_of("2a7f3a616b7f6131"), false),
+        (name_of("726566732f68656164732fc3a92f31623040"), true),
+        (name_of("407b30202f407bc3a96c2a2f5f"), false),
+        (name_of("61c3a9"), true),
+        (name_of("6c205c"), false),
+        (name_of("726566732f68656164732f5f61407b7d201f20"), false),
+        (name_of("6261"), true),
+        (name_of("726566732f68656164732f3f7f635d2ac3a95f"), false),
+        (name_of("617b7d"), true),
+        (name_of("726566732f68656164732f407d7e2e6c6f636b"), false),
+        (name_of("2e63405b3f2e"), false),
+        (name_of("726566732f68656164732f5e6c206b"), false),
+        (name_of("6f31"), true),
+        (name_of("726566732f68656164732f7ec3a92f2f2a5e3a407b5f421f"), false),
+        (name_of("20422d"), false),
+        (name_of("726566732f68656164732f5f395d7f6b315f2d3a3a"), false),
+        (name_of("726566732f68656164732f5c3a2d"), false),
+        (name_of("2ec3a96c20c3a9627b"), false),
+        (name_of("726566732f68656164732f7b2a42623f7f395e"), false),
+        (name_of("302d622e6c6f636b2a2a5e"), false),
+        (name_of("726566732f68656164732f6c7f5e"), false),
+        (name_of("726566732f68656164732f2a"), false),
+        (name_of("2e422e2a421f"), false),
+        (name_of("3f6f093a2e7b7e3a2d63"), false),
+        (name_of("726566732f68656164732f61427d6f"), true),
+        (name_of("726566732f68656164732f6c202f5d39096f2f2f2a407b"), false),
+        (name_of("726566732f68656164732f207d7d3a"), false),
+        (name_of("726566732f68656164732f623f303f"), false),
+        (name_of("726566732f68656164732f407e7e"), false),
+        (name_of("41407b5f615f"), false),
+        (name_of("615c6f5e63407b"), false),
+        (name_of("726566732f68656164732f2e6c6f636b1f1f5b5e5b2a6b2e"), false),
+        (name_of("5f5c5b"), false),
+        (name_of("726566732f68656164732f42311f42"), false),
+        (name_of("726566732f68656164732f207e307f"), false),
+        (name_of("726566732f68656164732f39392a3f1f6f2f"), false),
+        (name_of("726566732f68656164732f6c5b623942"), false),
+        (name_of("726566732f68656164732f3163c3a93142"), true),
+        (name_of("726566732f68656164732f412e6c6f636b407b63"), false),
+        (name_of("726566732f68656164732f2d5b5e2f2f307e"), false),
+        (name_of("726566732f68656164732f3a6c633a2f202d316f6f"), false),
+        (name_of("2a612e6c6f636b7ec3a92e5f20"), false),
+        (name_of("726566732f68656164732f616b6f2d2d205e5c6f31"), false),
+        (name_of("726566732f68656164732f5e5c1f3f2e62"), false),
+        (name_of("726566732f68656164732f407d427e39092e6c6f636b1f63"), false),
+        (name_of("726566732f68656164732f415c5f39c3a95e5b7d"), false)]
+
+@test
+fn test_names_are_judged_as_git_check_ref_format_judges_them() [io]
+    for v in verdicts()
+        let (name, ok) = v
+        test.case("${bytes.to_hex(bytes.from_str(name))}")
+        test.assert(gitref.is_valid_name(name) == ok)
+        test.assert((list.len(gitref.check_ref_format(name)) == 0) == ok)
+
+fn packed_text() -> Str
+    name_of("23207061636b2d7265667320776974683a207065656c65642066756c6c792d7065656c656420736f72746564200a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f68656164732f666561747572652f780a3863323732376131346263343835323131336339393962303931386636353231343435336637633420726566732f68656164732f6d61696e0a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f68656164732f72656c656173650a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f6d61696e0a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f6e6f7465732f780a3863323732376131346263343835323131336339393962303931386636353231343435336637633420726566732f72656d6f7465732f6f726967696e2f6d61696e0a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f72656d6f7465732f75702f6465760a3863323732376131346263343835323131336339393962303931386636353231343435336637633420726566732f746167732f72656c656173650a3064366438666266346433643836633639356335396164313833333661313264326138313665656120726566732f746167732f76310a6166386262316134346535353033356537353733333434643966653936353733653131393833643420726566732f746167732f76320a5e386332373237613134626334383532313133633939396230393138663635323134343533663763340a6664346135363736373164303064626237663137366436663033623932663537613464643834623120726566732f746167732f76330a5e306436643866626634643364383663363935633539616431383333366131326432613831366565610a")
+
+@test
+fn test_packed_refs_read_as_for_each_ref_lists_them() [io]
+    match gitref.parse_packed_refs(packed_text(), GitSha1)
+        Err(_) => test.assert(false)
+        Ok(p)  =>
+            test.case("the header capabilities")
+            test.assert(p.fully_peeled == true)
+            test.assert(p.sorted == true)
+            test.assert_eq(list.len(p.refs), 11)
+            test.case("refs/heads/feature/x")
+            test.assert_eq_str(p.refs[0].name, "refs/heads/feature/x")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[0]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[0]))
+            test.case("refs/heads/main")
+            test.assert_eq_str(p.refs[1].name, "refs/heads/main")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[1]), "8c2727a14bc4852113c999b0918f65214453f7c4\n")
+            test.assert_none(gitref.peeled_of(p.refs[1]))
+            test.case("refs/heads/release")
+            test.assert_eq_str(p.refs[2].name, "refs/heads/release")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[2]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[2]))
+            test.case("refs/main")
+            test.assert_eq_str(p.refs[3].name, "refs/main")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[3]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[3]))
+            test.case("refs/notes/x")
+            test.assert_eq_str(p.refs[4].name, "refs/notes/x")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[4]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[4]))
+            test.case("refs/remotes/origin/main")
+            test.assert_eq_str(p.refs[5].name, "refs/remotes/origin/main")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[5]), "8c2727a14bc4852113c999b0918f65214453f7c4\n")
+            test.assert_none(gitref.peeled_of(p.refs[5]))
+            test.case("refs/remotes/up/dev")
+            test.assert_eq_str(p.refs[6].name, "refs/remotes/up/dev")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[6]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[6]))
+            test.case("refs/tags/release")
+            test.assert_eq_str(p.refs[7].name, "refs/tags/release")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[7]), "8c2727a14bc4852113c999b0918f65214453f7c4\n")
+            test.assert_none(gitref.peeled_of(p.refs[7]))
+            test.case("refs/tags/v1")
+            test.assert_eq_str(p.refs[8].name, "refs/tags/v1")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[8]), "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea\n")
+            test.assert_none(gitref.peeled_of(p.refs[8]))
+            test.case("refs/tags/v2")
+            test.assert_eq_str(p.refs[9].name, "refs/tags/v2")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[9]), "af8bb1a44e55035e7573344d9fe96573e11983d4\n")
+            test.assert_eq_str(gitobj.oid_hex(gitref.peeled_of(p.refs[9]) ?? gitobj.null_oid(GitSha1)),
+                "8c2727a14bc4852113c999b0918f65214453f7c4")
+            test.case("refs/tags/v3")
+            test.assert_eq_str(p.refs[10].name, "refs/tags/v3")
+            test.assert_eq_str(gitref.serialise_loose_ref(p.refs[10]), "fd4a567671d00dbb7f176d6f03b92f57a4dd84b1\n")
+            test.assert_eq_str(gitobj.oid_hex(gitref.peeled_of(p.refs[10]) ?? gitobj.null_oid(GitSha1)),
+                "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea")
+
+@test
+fn test_loose_ref_files_read_and_write_back() [io]
+    test.case("HEAD on a branch")
+    match gitref.parse_loose_ref("HEAD", name_of("7265663a20726566732f68656164732f6d61696e0a"), GitSha1)
+        Err(_) => test.assert(false)
+        Ok(r)  =>
+            test.assert_eq_str(gitref.serialise_loose_ref(r), name_of("7265663a20726566732f68656164732f6d61696e0a"))
+            test.assert_none(gitref.resolve([r], "HEAD"))
+    test.case("a loose branch, with its newline")
+    match gitref.parse_loose_ref("refs/heads/loose",
+        name_of("386332373237613134626334383532313133633939396230393138663635323134343533663763340a"),
+        GitSha1)
+        Err(_) => test.assert(false)
+        Ok(r)  =>
+            test.assert_eq_str(gitref.serialise_loose_ref(r),
+                name_of("386332373237613134626334383532313133633939396230393138663635323134343533663763340a"))
+    test.case("trailing blanks are tolerated and the newline comes back")
+    match gitref.parse_loose_ref("refs/heads/loose",
+        name_of("3863323732376131346263343835323131336339393962303931386636353231343435336637633420200d0a"),
+        GitSha1)
+        Err(_) => test.assert(false)
+        Ok(r)  => test.assert_eq_str(gitref.serialise_loose_ref(r),
+            name_of("386332373237613134626334383532313133633939396230393138663635323134343533663763340a"))
+    test.case("a short id is no ref")
+    match gitref.parse_loose_ref("refs/heads/loose", "abc\n", GitSha1)
+        Err(_) => test.assert(true)
+        Ok(_)  => test.assert(false)
+
+fn world() -> [GitRef]
+    [
+        mk("refs/heads/feature/x", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/heads/loose", "8c2727a14bc4852113c999b0918f65214453f7c4", ""),
+        mk("refs/heads/main", "8c2727a14bc4852113c999b0918f65214453f7c4", ""),
+        mk("refs/heads/release", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/main", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/notes/x", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/remotes/origin/main", "8c2727a14bc4852113c999b0918f65214453f7c4", ""),
+        mk("refs/remotes/up/dev", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/tags/release", "8c2727a14bc4852113c999b0918f65214453f7c4", ""),
+        mk("refs/tags/v1", "0d6d8fbf4d3d86c695c59ad18336a12d2a816eea", ""),
+        mk("refs/tags/v2", "af8bb1a44e55035e7573344d9fe96573e11983d4", ""),
+        mk("refs/tags/v3", "fd4a567671d00dbb7f176d6f03b92f57a4dd84b1", ""),
+        mk("HEAD", "ref:refs/heads/main", ""),
+        mk("refs/remotes/origin/HEAD", "ref:refs/remotes/origin/main", "")]
+
+@test
+fn test_short_names_expand_as_rev_parse_expands_them() [io]
+    test.case("main")
+    test.assert_eq_str(gitref.expand(world(), "main") ?? "-", "refs/main")
+    test.case("release")
+    test.assert_eq_str(gitref.expand(world(), "release") ?? "-", "refs/tags/release")
+    test.case("v1")
+    test.assert_eq_str(gitref.expand(world(), "v1") ?? "-", "refs/tags/v1")
+    test.case("v2")
+    test.assert_eq_str(gitref.expand(world(), "v2") ?? "-", "refs/tags/v2")
+    test.case("feature/x")
+    test.assert_eq_str(gitref.expand(world(), "feature/x") ?? "-", "refs/heads/feature/x")
+    test.case("origin/main")
+    test.assert_eq_str(gitref.expand(world(), "origin/main") ?? "-", "refs/remotes/origin/main")
+    test.case("up/dev")
+    test.assert_eq_str(gitref.expand(world(), "up/dev") ?? "-", "refs/remotes/up/dev")
+    test.case("x")
+    test.assert_none(gitref.expand(world(), "x"))
+    test.case("refs/heads/main")
+    test.assert_eq_str(gitref.expand(world(), "refs/heads/main") ?? "-", "refs/heads/main")
+    test.case("heads/main")
+    test.assert_eq_str(gitref.expand(world(), "heads/main") ?? "-", "refs/heads/main")
+    test.case("tags/release")
+    test.assert_eq_str(gitref.expand(world(), "tags/release") ?? "-", "refs/tags/release")
+    test.case("heads/release")
+    test.assert_eq_str(gitref.expand(world(), "heads/release") ?? "-", "refs/heads/release")
+    test.case("remotes/origin/main")
+    test.assert_eq_str(gitref.expand(world(), "remotes/origin/main") ?? "-", "refs/remotes/origin/main")
+    test.case("nothing")
+    test.assert_none(gitref.expand(world(), "nothing"))
+    test.case("notes/x")
+    test.assert_eq_str(gitref.expand(world(), "notes/x") ?? "-", "refs/notes/x")
+    test.case("refs/notes/x")
+    test.assert_eq_str(gitref.expand(world(), "refs/notes/x") ?? "-", "refs/notes/x")
+    test.case("feature")
+    test.assert_none(gitref.expand(world(), "feature"))
+    test.case("dev")
+    test.assert_none(gitref.expand(world(), "dev"))
+    test.case("up")
+    test.assert_none(gitref.expand(world(), "up"))
+
+@test
+fn test_full_names_shorten_as_for_each_ref_shortens_them() [io]
+    test.case("refs/heads/feature/x")
+    test.assert_eq_str(gitref.shorten(world(), "refs/heads/feature/x"), "feature/x")
+    test.case("refs/heads/loose")
+    test.assert_eq_str(gitref.shorten(world(), "refs/heads/loose"), "loose")
+    test.case("refs/heads/main")
+    test.assert_eq_str(gitref.shorten(world(), "refs/heads/main"), "heads/main")
+    test.case("refs/heads/release")
+    test.assert_eq_str(gitref.shorten(world(), "refs/heads/release"), "heads/release")
+    test.case("refs/main")
+    test.assert_eq_str(gitref.shorten(world(), "refs/main"), "refs/main")
+    test.case("refs/notes/x")
+    test.assert_eq_str(gitref.shorten(world(), "refs/notes/x"), "notes/x")
+    test.case("refs/remotes/origin/HEAD")
+    test.assert_eq_str(gitref.shorten(world(), "refs/remotes/origin/HEAD"), "origin")
+    test.case("refs/remotes/origin/main")
+    test.assert_eq_str(gitref.shorten(world(), "refs/remotes/origin/main"), "origin/main")
+    test.case("refs/remotes/up/dev")
+    test.assert_eq_str(gitref.shorten(world(), "refs/remotes/up/dev"), "up/dev")
+    test.case("refs/tags/release")
+    test.assert_eq_str(gitref.shorten(world(), "refs/tags/release"), "tags/release")
+    test.case("refs/tags/v1")
+    test.assert_eq_str(gitref.shorten(world(), "refs/tags/v1"), "v1")
+    test.case("refs/tags/v2")
+    test.assert_eq_str(gitref.shorten(world(), "refs/tags/v2"), "v2")
+    test.case("refs/tags/v3")
+    test.assert_eq_str(gitref.shorten(world(), "refs/tags/v3"), "v3")
+
+fn chain(n: Int) -> [GitRef]
+    var refs: [GitRef] = [mk("refs/heads/end", "01eb26cd51b44b7f9dc71d6558c662e3649a437b", "")]
+    var prev = "refs/heads/end"
+    for i in 0..n
+        let name = "refs/heads/s${i}"
+        list.push(refs, mk(name, "ref:" + prev, ""))
+        prev = name
+    refs
+
+@test
+fn test_symbolic_chains_resolve_as_far_as_git_follows_them() [io]
+    test.case("a chain of 1")
+    test.assert(gitref.resolve(chain(1), "refs/heads/s0") == Some(gitobj.oid_of_hex("01eb26cd51b44b7f9dc71d6558c662e3649a437b", GitSha1) ?? gitobj.null_oid(GitSha1)))
+    test.case("a chain of 2")
+    test.assert(gitref.resolve(chain(2), "refs/heads/s1") == Some(gitobj.oid_of_hex("01eb26cd51b44b7f9dc71d6558c662e3649a437b", GitSha1) ?? gitobj.null_oid(GitSha1)))
+    test.case("a chain of 3")
+    test.assert(gitref.resolve(chain(3), "refs/heads/s2") == Some(gitobj.oid_of_hex("01eb26cd51b44b7f9dc71d6558c662e3649a437b", GitSha1) ?? gitobj.null_oid(GitSha1)))
+    test.case("a chain of 4")
+    test.assert(gitref.resolve(chain(4), "refs/heads/s3") == Some(gitobj.oid_of_hex("01eb26cd51b44b7f9dc71d6558c662e3649a437b", GitSha1) ?? gitobj.null_oid(GitSha1)))
+    test.case("a chain of 5")
+    test.assert(gitref.resolve(chain(5), "refs/heads/s4") == None)
+    test.case("a chain of 6")
+    test.assert(gitref.resolve(chain(6), "refs/heads/s5") == None)
+    test.case("a chain of 7")
+    test.assert(gitref.resolve(chain(7), "refs/heads/s6") == None)
+    test.case("a chain of 8")
+    test.assert(gitref.resolve(chain(8), "refs/heads/s7") == None)
+    test.case("a chain of 9")
+    test.assert(gitref.resolve(chain(9), "refs/heads/s8") == None)

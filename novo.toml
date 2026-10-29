@@ -63,7 +63,7 @@ crypto-nv = "^0.1.1"
 # object's payload, and `inflate.feed` is exactly the feed-and-drain
 # shape a pack reader over a caller's bytes needs — no file, no
 # allocation the caller did not ask for.
-flate-nv = "^0.0.2"
+flate-nv = "^0.1.0"
 
 # The diff.  `gitdiff.diff_blobs` tokenises two blobs and hands them to
 # `diffscript.diff`; the hunks a caller renders are diff-nv's, so a tool

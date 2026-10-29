@@ -1,7 +1,5 @@
 // gitpack.nv — packfiles, and the delta chain that makes them small.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THE CORE ASKS AND THE HOST ANSWERS, WHICH IS THE ONLY SHAPE A PACK
 // READER CAN HAVE.  A packfile is indexed, not streamed: reading one
 // object means seeking to an offset the `.idx` gave you, inflating a
@@ -41,7 +39,14 @@
 // numbering: 1..4 are commit, tree, blob, tag; 6 is an offset delta and
 // 7 a reference delta.  5 is unused and reserved, and a pack that
 // contains one is corrupt rather than from the future.
+use std.bytes
+use std.list
+use std.str
+use flate
+use inflate
 use gitobj
+
+const FIRST_WINDOW = 4096
 
 pub enum GitPackKind
     GitPackWhole(kind: GitObjKind)
@@ -75,6 +80,14 @@ pub struct GitPackReader
     depth: Int
     limits: GitPackLimits
     algo: GitHashAlgo
+    // How many bytes the last request asked for.
+    window: Int
+    // The offset the reader is reading now: `entry_at` until a delta
+    // sends it to its base.
+    at: Int
+    // The inflated delta of every link followed so far, the first object's
+    // first.
+    deltas: [Bytes]
 
 // The two bounds a pack reader needs.
 pub struct GitPackLimits
@@ -99,6 +112,10 @@ pub enum GitPackStep
     GitPackDone(kind: GitObjKind, payload: Bytes)
     // The chain continues at another offset in this pack.
     GitPackFollows(read: GitPackRead, reader: GitPackReader)
+    // The chain continues at an object named by id, which the host finds
+    // in this pack through the index or in its own store.  Hand the base
+    // back to `supply_base`.
+    GitPackWantsBase(base: GitOid, reader: GitPackReader)
 
 // Why a pack could not be read.
 pub enum GitPackFault
@@ -131,12 +148,28 @@ pub enum GitPackFault
     GitPackIndexMismatch
     // An `.idx` version this reader does not know.  Git has 1 and 2.
     GitPackBadIndexVersion(found: Int)
+    // An `.idx` whose length does not fit its fanout table, or whose
+    // fanout table decreases.
+    GitPackBadIndex(at: Int)
 
 // The standard `Error` implementation.
 impl Error for GitPackFault
     // One line: what was wrong, and at what offset into the pack.
     fn message(self) -> Str
-        todo("git-core-nv.gitpack.GitPackFault.message")
+        match self
+            GitPackBadSignature                       => "git pack: the file does not begin with PACK"
+            GitPackBadVersion(found)                  => "git pack: version ${found} is not 2 or 3"
+            GitPackReservedType(at)                   => "git pack: the entry at byte ${at} has a type the format reserves"
+            GitPackTooDeep(at, limit)                 => "git pack: the delta chain at byte ${at} is deeper than ${limit}"
+            GitPackCycle(at)                          => "git pack: the delta at byte ${at} points at or after itself"
+            GitPackTooLarge(at, claimed, limit)       => "git pack: the object at byte ${at} claims ${claimed} bytes, and the limit is ${limit}"
+            GitPackDeltaOutOfRange(at)                => "git pack: an instruction at byte ${at} of a delta reaches outside its base"
+            GitPackDeltaSizeMismatch(claimed, actual) => "git pack: a delta declares ${claimed} bytes and ${actual} were found"
+            GitPackMissingBase(base)                  => "git pack: the base ${base} of a delta is not in the pack"
+            GitPackBadStream(at)                      => "git pack: the compressed data of the entry at byte ${at} is not a complete zlib stream of its size"
+            GitPackIndexMismatch                      => "git pack: the index belongs to another pack"
+            GitPackBadIndexVersion(found)             => "git pack: index version ${found} is not 1 or 2"
+            GitPackBadIndex(at)                       => "git pack: the index is cut short or out of order at byte ${at}"
 
 // A parsed pack index — the `.idx` beside a `.pack`.
 //
@@ -165,7 +198,7 @@ pub struct GitPackIndex
 //     println("${gitpack.default_limits().max_depth}")
 // ```
 pub fn default_limits() -> GitPackLimits []
-    todo("git-core-nv.gitpack.default_limits")
+    GitPackLimits { max_depth: 50, max_object_bytes: 1073741824 }
 
 // Bounds a caller chose.
 //
@@ -179,7 +212,7 @@ pub fn default_limits() -> GitPackLimits []
 //     println("${gitpack.limits(20, 268435456).max_depth}")
 // ```
 pub fn limits(max_depth: Int, max_object_bytes: Int) -> GitPackLimits []
-    todo("git-core-nv.gitpack.limits")
+    GitPackLimits { max_depth: max_depth, max_object_bytes: max_object_bytes }
 
 // Parse a `.idx`.
 //
@@ -193,7 +226,40 @@ pub fn limits(max_depth: Int, max_object_bytes: Int) -> GitPackLimits []
 //     println("a pack index, read")
 // ```
 pub fn parse_index(idx: Bytes, algo: GitHashAlgo) -> Result<GitPackIndex, GitPackFault> []
-    todo("git-core-nv.gitpack.parse_index")
+    let width = gitobj.oid_width(algo)
+    let n = bytes.len(idx)
+    var version = 1
+    var base = 0
+    if n >= 8 and bytes.slice(idx, 0, 4) == bytes.from_byte_list([255, 116, 79, 99])
+        version = bytes.u32_be_at(idx, 4) ?? 0
+        if version != 2
+            return Err(GitPackBadIndexVersion(version))
+        base = 8
+    if n < base + 1024
+        return Err(GitPackBadIndex(n))
+    var fanout: [Int] = []
+    var last = 0
+    for i in 0..256
+        let v = bytes.u32_be_at(idx, base + 4 * i) ?? 0
+        if v < last
+            return Err(GitPackBadIndex(base + 4 * i))
+        list.push(fanout, v)
+        last = v
+    let count = last
+    let table = base + 1024
+    if version == 1
+        if n != table + count * (4 + width) + 2 * width
+            return Err(GitPackBadIndex(n))
+        return Ok(GitPackIndex { version: 1, count: count, fanout: fanout, algo: algo,
+                                 oids_at: table, offsets_at: table, large_offsets_at: n })
+    let offsets_at = table + count * (width + 4)
+    let large_at = offsets_at + 4 * count
+    if n < large_at + 2 * width
+        return Err(GitPackBadIndex(n))
+    if (n - large_at - 2 * width) % 8 != 0
+        return Err(GitPackBadIndex(n))
+    Ok(GitPackIndex { version: 2, count: count, fanout: fanout, algo: algo,
+                      oids_at: table, offsets_at: offsets_at, large_offsets_at: large_at })
 
 // Where in the pack this id lives, or `None`.
 //
@@ -213,7 +279,26 @@ pub fn parse_index(idx: Bytes, algo: GitHashAlgo) -> Result<GitPackIndex, GitPac
 //     println("where an object is in a pack")
 // ```
 pub fn offset_of(ix: GitPackIndex, idx: Bytes, o: GitOid) -> ?Int []
-    todo("git-core-nv.gitpack.offset_of")
+    if o.algo != ix.algo or list.len(ix.fanout) < 256 or ix.count == 0
+        return None
+    let width = gitobj.oid_width(ix.algo)
+    let first = o.bytes[0]
+    var lo = if first == 0
+        0
+    else
+        ix.fanout[first - 1]
+    var hi = ix.fanout[first]
+    let want = bytes.from_byte_list(o.bytes)
+    while lo < hi
+        let mid = (lo + hi) / 2
+        let c = compare_oid(idx, entry_oid_at(ix, mid), want, width)
+        if c == 0
+            return Some(offset_at(ix, idx, mid))
+        if c < 0
+            lo = mid + 1
+        else
+            hi = mid
+    None
 
 // The id of the `n`th object in the index, in id order.
 //
@@ -229,7 +314,11 @@ pub fn offset_of(ix: GitPackIndex, idx: Bytes, o: GitOid) -> ?Int []
 //     println("one object out of a pack index")
 // ```
 pub fn oid_at(ix: GitPackIndex, idx: Bytes, n: Int) -> ?GitOid []
-    todo("git-core-nv.gitpack.oid_at")
+    if n < 0 or n >= ix.count
+        return None
+    let at = entry_oid_at(ix, n)
+    Some(GitOid { bytes: bytes.to_byte_list(bytes.slice(idx, at, at + gitobj.oid_width(ix.algo))),
+        algo: ix.algo })
 
 // Every id in the index whose hex starts with this prefix.
 //
@@ -248,7 +337,48 @@ pub fn oid_at(ix: GitPackIndex, idx: Bytes, n: Int) -> ?GitOid []
 //     println("the objects an abbreviated id could mean")
 // ```
 pub fn oids_with_prefix(ix: GitPackIndex, idx: Bytes, prefix: Str) -> [GitOid] []
-    todo("git-core-nv.gitpack.oids_with_prefix")
+    var out: [GitOid] = []
+    if list.len(ix.fanout) < 256 or ix.count == 0
+        return out
+    let digits = str.len(prefix)
+    let width = gitobj.oid_width(ix.algo)
+    if digits > 2 * width
+        return out
+    for i in 0..digits
+        if hex_digit(str.byte_at_or(prefix, i, 0)) < 0
+            return out
+    // The smallest id with this prefix: the digits, then zeros.
+    let low = prefix_bytes(prefix, width, 0)
+    let first = if digits == 0
+        0
+    else
+        low_byte(prefix)
+    let last_first = if digits == 0
+        255
+    else if digits == 1
+        first + 15
+    else
+        first
+    var lo = if first == 0
+        0
+    else
+        ix.fanout[first - 1]
+    var hi = ix.fanout[last_first]
+    while lo < hi
+        let mid = (lo + hi) / 2
+        if compare_oid(idx, entry_oid_at(ix, mid), low, width) < 0
+            lo = mid + 1
+        else
+            hi = mid
+    var i = lo
+    while i < ix.count
+        let at = entry_oid_at(ix, i)
+        let id = GitOid { bytes: bytes.to_byte_list(bytes.slice(idx, at, at + width)), algo: ix.algo }
+        if not str.starts_with(gitobj.oid_hex(id), prefix)
+            break
+        list.push(out, id)
+        i = i + 1
+    out
 
 // Begin reading the object at this pack offset.
 //
@@ -265,7 +395,9 @@ pub fn oids_with_prefix(ix: GitPackIndex, idx: Bytes, prefix: Str) -> [GitOid] [
 //     println("the first read a pack object needs")
 // ```
 pub fn read_at(at: Int, l: GitPackLimits, algo: GitHashAlgo) -> GitPackStep []
-    todo("git-core-nv.gitpack.read_at")
+    GitPackNeeds(GitPackRead { at: at, len: FIRST_WINDOW, is_final: false },
+                 GitPackReader { entry_at: at, depth: 0, limits: l, algo: algo,
+                                 window: FIRST_WINDOW, at: at, deltas: [] })
 
 // Feed the bytes the reader asked for, and take the next step.
 //
@@ -284,7 +416,38 @@ pub fn read_at(at: Int, l: GitPackLimits, algo: GitHashAlgo) -> GitPackStep []
 //     println("one step of a pack read")
 // ```
 pub fn step(r: GitPackReader, chunk: Bytes) -> Result<GitPackStep, GitPackFault> []
-    todo("git-core-nv.gitpack.step")
+    let head = parse_entry_header(chunk, 0, r.algo)!
+    if head.size > r.limits.max_object_bytes
+        return Err(GitPackTooLarge(r.at, head.size, r.limits.max_object_bytes))
+    let wanted = head.payload_at + deflate_bound(head.size)
+    var d = inflate.with_limit(inflate.inflater(ZlibWrapped), head.size)
+    let fed = inflate.feed(d, bytes.slice(chunk, head.payload_at, bytes.len(chunk)))
+    d = fed.0
+    let out = fed.1
+    match inflate.error(d)
+        Some(_) =>
+            return Err(GitPackBadStream(r.at))
+        None    => ()
+    if not inflate.is_done(d)
+        if r.window >= wanted or bytes.len(chunk) < r.window
+            return Err(GitPackBadStream(r.at))
+        return Ok(GitPackNeeds(GitPackRead { at: r.at, len: wanted, is_final: true }, with_window(r, wanted)))
+    if bytes.len(out) != head.size
+        return Err(GitPackBadStream(r.at))
+    match head.kind
+        GitPackWhole(kind)    => finish_chain(r.deltas, kind, out, r.limits)
+        GitPackOfsDelta(back) =>
+            if back <= 0
+                return Err(GitPackCycle(r.at))
+            let target = r.at - back
+            if target < 12
+                return Err(GitPackDeltaOutOfRange(r.at))
+            let deeper = push_delta(r, out)!
+            Ok(GitPackFollows(GitPackRead { at: target, len: FIRST_WINDOW, is_final: false },
+                with_target(deeper, target)))
+        GitPackRefDelta(base) =>
+            let deeper = push_delta(r, out)!
+            Ok(GitPackWantsBase(base, deeper))
 
 // Feed a reference delta's base, which the pack did not contain.
 //
@@ -304,7 +467,9 @@ pub fn step(r: GitPackReader, chunk: Bytes) -> Result<GitPackStep, GitPackFault>
 // ```
 pub fn supply_base(r: GitPackReader, kind: GitObjKind,
                    base: Bytes) -> Result<GitPackStep, GitPackFault> []
-    todo("git-core-nv.gitpack.supply_base")
+    if list.len(r.deltas) == 0
+        return Err(GitPackMissingBase(""))
+    finish_chain(r.deltas, kind, base, r.limits)
 
 // Parse a pack entry's header at this offset.
 //
@@ -323,7 +488,38 @@ pub fn supply_base(r: GitPackReader, kind: GitObjKind,
 // ```
 pub fn parse_entry_header(pack: Bytes, at: Int,
                           algo: GitHashAlgo) -> Result<GitPackEntry, GitPackFault> []
-    todo("git-core-nv.gitpack.parse_entry_header")
+    let n = bytes.len(pack)
+    if at < 0 or at >= n
+        return Err(GitPackBadStream(at))
+    let first = bytes.byte_at(pack, at) ?? 0
+    let code = first / 16 % 8
+    var size = first % 16
+    var shift = 4
+    var i = at + 1
+    var c = first
+    while c >= 128
+        if i >= n or shift > 56
+            return Err(GitPackBadStream(at))
+        c = bytes.byte_at(pack, i) ?? 0
+        size = size + c % 128 * pow2(shift)
+        shift = shift + 7
+        i = i + 1
+    match code
+        1 => Ok(GitPackEntry { kind: GitPackWhole(GitKindCommit), size: size, payload_at: i })
+        2 => Ok(GitPackEntry { kind: GitPackWhole(GitKindTree), size: size, payload_at: i })
+        3 => Ok(GitPackEntry { kind: GitPackWhole(GitKindBlob), size: size, payload_at: i })
+        4 => Ok(GitPackEntry { kind: GitPackWhole(GitKindTag), size: size, payload_at: i })
+        6 =>
+            match parse_ofs_delta_base(pack, i)
+                Some(p) => Ok(GitPackEntry { kind: GitPackOfsDelta(p.1), size: size, payload_at: i + p.0 })
+                None    => Err(GitPackBadStream(at))
+        7 =>
+            let width = gitobj.oid_width(algo)
+            if i + width > n
+                return Err(GitPackBadStream(at))
+            let id = GitOid { bytes: bytes.to_byte_list(bytes.slice(pack, i, i + width)), algo: algo }
+            Ok(GitPackEntry { kind: GitPackRefDelta(id), size: size, payload_at: i + width })
+        _ => Err(GitPackReservedType(at))
 
 // One pack entry's header.
 pub struct GitPackEntry
@@ -357,7 +553,20 @@ pub struct GitPackEntry
 //     println("how far back an offset delta's base is")
 // ```
 pub fn parse_ofs_delta_base(pack: Bytes, at: Int) -> ?(Int, Int) []
-    todo("git-core-nv.gitpack.parse_ofs_delta_base")
+    let n = bytes.len(pack)
+    var i = at
+    if i < 0 or i >= n
+        return None
+    var c = bytes.byte_at(pack, i) ?? 0
+    var offset = c % 128
+    i = i + 1
+    while c >= 128
+        if i >= n or i - at >= 10
+            return None
+        c = bytes.byte_at(pack, i) ?? 0
+        offset = (offset + 1) * 128 + c % 128
+        i = i + 1
+    Some((i - at, offset))
 
 // The base and result sizes a delta payload declares.
 //
@@ -374,7 +583,13 @@ pub fn parse_ofs_delta_base(pack: Bytes, at: Int) -> ?(Int, Int) []
 //     println("what a delta claims it will produce")
 // ```
 pub fn delta_sizes(delta: Bytes) -> ?(Int, Int) []
-    todo("git-core-nv.gitpack.delta_sizes")
+    let a = size_varint(delta, 0)
+    match a
+        None    => None
+        Some(x) =>
+            match size_varint(delta, x.1)
+                None    => None
+                Some(y) => Some((x.0, y.0))
 
 // Apply a delta to a base.
 //
@@ -393,7 +608,67 @@ pub fn delta_sizes(delta: Bytes) -> ?(Int, Int) []
 //     println("an object, reconstructed from its base")
 // ```
 pub fn apply_delta(base: Bytes, delta: Bytes, l: GitPackLimits) -> Result<Bytes, GitPackFault> []
-    todo("git-core-nv.gitpack.apply_delta")
+    // git refuses a delta shorter than a header and one instruction.
+    if bytes.len(delta) < 4
+        return Err(GitPackDeltaOutOfRange(0))
+    let sizes = match size_varint(delta, 0)
+        Some(x) =>
+            match size_varint(delta, x.1)
+                Some(y) => (x.0, y.0, y.1)
+                None    =>
+                    return Err(GitPackDeltaOutOfRange(0))
+        None    =>
+            return Err(GitPackDeltaOutOfRange(0))
+    let base_size = sizes.0
+    let result_size = sizes.1
+    if result_size > l.max_object_bytes
+        return Err(GitPackTooLarge(0, result_size, l.max_object_bytes))
+    if base_size != bytes.len(base)
+        return Err(GitPackDeltaSizeMismatch(base_size, bytes.len(base)))
+    let n = bytes.len(delta)
+    var parts: [Bytes] = []
+    var produced = 0
+    var at = sizes.2
+    while at < n
+        let cmd = bytes.byte_at(delta, at) ?? 0
+        let start = at
+        at = at + 1
+        if cmd >= 128
+            var offset = 0
+            var size = 0
+            for k in 0..4
+                if cmd / pow2(k) % 2 == 1
+                    if at >= n
+                        return Err(GitPackDeltaOutOfRange(start))
+                    offset = offset + (bytes.byte_at(delta, at) ?? 0) * pow2(8 * k)
+                    at = at + 1
+            for k in 0..3
+                if cmd / pow2(4 + k) % 2 == 1
+                    if at >= n
+                        return Err(GitPackDeltaOutOfRange(start))
+                    size = size + (bytes.byte_at(delta, at) ?? 0) * pow2(8 * k)
+                    at = at + 1
+            if size == 0
+                size = 65536
+            if offset + size > bytes.len(base)
+                return Err(GitPackDeltaOutOfRange(start))
+            if produced + size > result_size
+                return Err(GitPackDeltaSizeMismatch(result_size, produced + size))
+            list.push(parts, bytes.slice(base, offset, offset + size))
+            produced = produced + size
+        else if cmd == 0
+            return Err(GitPackDeltaOutOfRange(start))
+        else
+            if at + cmd > n
+                return Err(GitPackDeltaOutOfRange(start))
+            if produced + cmd > result_size
+                return Err(GitPackDeltaSizeMismatch(result_size, produced + cmd))
+            list.push(parts, bytes.slice(delta, at, at + cmd))
+            produced = produced + cmd
+            at = at + cmd
+    if produced != result_size
+        return Err(GitPackDeltaSizeMismatch(result_size, produced))
+    Ok(bytes.concat(parts))
 
 // The pack header: the version and how many objects it holds.
 //
@@ -407,7 +682,12 @@ pub fn apply_delta(base: Bytes, delta: Bytes, l: GitPackLimits) -> Result<Bytes,
 //     println("what a pack says about itself")
 // ```
 pub fn parse_pack_header(pack: Bytes) -> Result<(Int, Int), GitPackFault> []
-    todo("git-core-nv.gitpack.parse_pack_header")
+    if bytes.len(pack) < 12 or bytes.slice(pack, 0, 4) != bytes.from_str("PACK")
+        return Err(GitPackBadSignature)
+    let version = bytes.u32_be_at(pack, 4) ?? 0
+    if version != 2 and version != 3
+        return Err(GitPackBadVersion(version))
+    Ok((version, bytes.u32_be_at(pack, 8) ?? 0))
 
 // Does the `.idx` belong to this `.pack`?
 //
@@ -425,7 +705,12 @@ pub fn parse_pack_header(pack: Bytes) -> Result<(Int, Int), GitPackFault> []
 //     println("whether an index belongs to its pack")
 // ```
 pub fn index_matches_pack(pack: Bytes, idx: Bytes) -> Bool []
-    todo("git-core-nv.gitpack.index_matches_pack")
+    for width in [20, 32]
+        if bytes.len(pack) >= 12 + width and bytes.len(idx) >= 1032 + 2 * width
+            let n = bytes.len(idx)
+            if bytes.slice(idx, n - 2 * width, n - width) == bytes.slice(pack, bytes.len(pack) - width, bytes.len(pack))
+                return true
+    false
 
 // How deep the chain under this reader currently is.
 //
@@ -443,4 +728,116 @@ pub fn index_matches_pack(pack: Bytes, idx: Bytes) -> Bool []
 //     println("how many deltas deep a read has gone")
 // ```
 pub fn depth_of(r: GitPackReader) -> Int []
-    todo("git-core-nv.gitpack.depth_of")
+    r.depth
+
+fn pow2(k: Int) -> Int
+    var v = 1
+    for _ in 0..k
+        v = v * 2
+    v
+
+// The most a zlib stream of `n` bytes can take.
+fn deflate_bound(n: Int) -> Int
+    n + n / 512 + 256
+
+// A little-endian base-128 number, as a delta header writes its sizes, and
+// the offset after it.
+fn size_varint(b: Bytes, at: Int) -> ?(Int, Int)
+    var i = at
+    var value = 0
+    var shift = 0
+    while true
+        if i >= bytes.len(b) or shift > 56
+            return None
+        let c = bytes.byte_at(b, i) ?? 0
+        value = value + c % 128 * pow2(shift)
+        shift = shift + 7
+        i = i + 1
+        if c < 128
+            return Some((value, i))
+    None
+
+fn hex_digit(c: Int) -> Int
+    if c >= '0' and c <= '9'
+        return c - '0'
+    if c >= 'a' and c <= 'f'
+        return c - 'a' + 10
+    -1
+
+// The first byte an id with this prefix has.
+fn low_byte(prefix: Str) -> Int
+    let hi = hex_digit(str.byte_at_or(prefix, 0, 0))
+    if str.len(prefix) == 1
+        hi * 16
+    else
+        hi * 16 + hex_digit(str.byte_at_or(prefix, 1, 0))
+
+// The smallest id of `width` bytes that begins with these hex digits.
+fn prefix_bytes(prefix: Str, width: Int, fill: Int) -> Bytes
+    var out: [u8] = []
+    for i in 0..width
+        let hi = hex_digit(str.byte_at_or(prefix, 2 * i, 0))
+        let lo = hex_digit(str.byte_at_or(prefix, 2 * i + 1, 0))
+        if hi < 0
+            list.push(out, fill)
+        else if lo < 0
+            list.push(out, hi * 16)
+        else
+            list.push(out, hi * 16 + lo)
+    bytes.from_byte_list(out)
+
+// Where the `n`th id sits in the index file.
+fn entry_oid_at(ix: GitPackIndex, n: Int) -> Int
+    if ix.version == 1
+        ix.oids_at + n * (4 + gitobj.oid_width(ix.algo)) + 4
+    else
+        ix.oids_at + n * gitobj.oid_width(ix.algo)
+
+fn compare_oid(idx: Bytes, at: Int, want: Bytes, width: Int) -> Int
+    for i in 0..width
+        let x = bytes.byte_at(idx, at + i) ?? 0
+        let y = bytes.byte_at(want, i) ?? 0
+        if x != y
+            return x - y
+    0
+
+fn offset_at(ix: GitPackIndex, idx: Bytes, n: Int) -> Int
+    if ix.version == 1
+        return bytes.u32_be_at(idx, ix.oids_at + n * (4 + gitobj.oid_width(ix.algo))) ?? 0
+    let small = bytes.u32_be_at(idx, ix.offsets_at + 4 * n) ?? 0
+    if small < 2147483648
+        return small
+    bytes.u64_be_at(idx, ix.large_offsets_at + 8 * (small - 2147483648)) ?? 0
+
+fn push_delta(r: GitPackReader, delta: Bytes) -> Result<GitPackReader, GitPackFault>
+    let depth = r.depth + 1
+    if depth > r.limits.max_depth
+        return Err(GitPackTooDeep(r.at, r.limits.max_depth))
+    match delta_sizes(delta)
+        Some(s) =>
+            if s.1 > r.limits.max_object_bytes
+                return Err(GitPackTooLarge(r.at, s.1, r.limits.max_object_bytes))
+        None    =>
+            return Err(GitPackBadStream(r.at))
+    var chain = list.clone(r.deltas)
+    list.push(chain, bytes.clone(delta))
+    Ok(GitPackReader { entry_at: r.entry_at, depth: depth, limits: r.limits, algo: r.algo,
+                       window: FIRST_WINDOW, at: r.at, deltas: chain })
+
+fn with_target(r: GitPackReader, at: Int) -> GitPackReader
+    GitPackReader { entry_at: r.entry_at, depth: r.depth, limits: r.limits, algo: r.algo,
+                    window: FIRST_WINDOW, at: at, deltas: r.deltas }
+
+fn with_window(r: GitPackReader, window: Int) -> GitPackReader
+    GitPackReader { entry_at: r.entry_at, depth: r.depth, limits: r.limits, algo: r.algo,
+                    window: window, at: r.at, deltas: r.deltas }
+
+// Apply the collected deltas, the innermost first, to the base they sit on.
+fn finish_chain(deltas: [Bytes], kind: GitObjKind, base: Bytes,
+                l: GitPackLimits) -> Result<GitPackStep, GitPackFault>
+    var object = bytes.clone(base)
+    var i = list.len(deltas) - 1
+    while i >= 0
+        object = apply_delta(object, deltas[i], l)!
+        i = i - 1
+    Ok(GitPackDone(kind, object))

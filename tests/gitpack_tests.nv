@@ -81,11 +81,12 @@ fn test_the_core_asks_and_the_host_answers() [io]
     // the same reader.
     test.case("beginning a read is a request, not a result")
     match gitpack.read_at(12, gitpack.default_limits(), gitobj.GitSha1)
-        GitPackNeeds(read, reader)   =>
+        GitPackNeeds(read, reader)     =>
             test.assert(read.at >= 12)
             test.assert_eq(gitpack.depth_of(reader), 0)
-        GitPackFollows(read, reader) => test.assert(false)
-        GitPackDone(kind, payload)   => test.assert(false)
+        GitPackFollows(read, reader)   => test.assert(false)
+        GitPackWantsBase(base, reader) => test.assert(false)
+        GitPackDone(kind, payload)     => test.assert(false)
 
     test.case("and an entry header read on its own opens nothing either")
     match gitpack.parse_entry_header(bytes.zeros(8), 0, gitobj.GitSha1)
@@ -133,21 +134,26 @@ fn test_the_host_feeds_and_a_thin_pack_s_base_arrives_separately() [io]
         entry_at: 12,
         depth: 0,
         limits: gitpack.limits(50, 1073741824),
-        algo: gitobj.GitSha1 }
+        algo: gitobj.GitSha1,
+        window: 4096,
+        at: 12,
+        deltas: [] }
     test.case("feeding nothing does not produce an object")
     match gitpack.step(r, bytes.zeros(0))
         Err(_)   => test.assert(true)
         Ok(step) =>
             match step
-                GitPackDone(kind, payload) => test.assert(false)
-                GitPackNeeds(read, reader) => test.assert(true)
-                GitPackFollows(read, rdr)  => test.assert(true)
+                GitPackDone(kind, payload)  => test.assert(false)
+                GitPackNeeds(read, reader)  => test.assert(true)
+                GitPackFollows(read, rdr)   => test.assert(true)
+                GitPackWantsBase(base, rdr) => test.assert(true)
 
     test.case("and supplying an empty base does not either")
     match gitpack.supply_base(r, gitobj.GitKindBlob, bytes.zeros(0))
         Err(_)   => test.assert(true)
         Ok(step) =>
             match step
-                GitPackDone(kind, payload) => test.assert(true)
-                GitPackNeeds(read, reader) => test.assert(true)
-                GitPackFollows(read, rdr)  => test.assert(true)
+                GitPackDone(kind, payload)  => test.assert(true)
+                GitPackNeeds(read, reader)  => test.assert(true)
+                GitPackFollows(read, rdr)   => test.assert(true)
+                GitPackWantsBase(base, rdr) => test.assert(true)

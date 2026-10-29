@@ -1,7 +1,5 @@
 // gitdiff.nv — two blobs, compared, and how alike they are.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THE DIFF IS diff-nv's, AND ONLY THE TOKENISATION AND THE SIMILARITY
 // ARE HERE.  Tokenising two blobs and answering hunks is
 // `diffscript.diff`; git's own diff is Myers with the same patience and
@@ -22,7 +20,13 @@
 //
 // NOTHING HERE PERFORMS ANYTHING.  Every row in this module is `[]`.
 
+use std.bytes
+use std.list
 use diffscript
+use diffunit
+
+const MAX_SCORE = 60000
+const MASK32 = 4294967295
 
 // The diff between two blobs, as diff-nv's script.
 //
@@ -41,12 +45,15 @@ use diffscript
 //     println("the change between two blobs")
 // ```
 pub fn diff_blobs(a: Bytes, b: Bytes, o: DiffOptions) -> DiffScript []
-    todo("git-core-nv.gitdiff.diff_blobs")
+    diffscript.diff(tokenise_blobs(a, b), o)
 
 // How alike two blobs are, as the percentage git computes.
 //
 // The number a rename carries and a similarity threshold compares
-// against.  Published because rename detection is the part of a diff a
+// against.  It is git's own count: both blobs are cut into spans that end
+// at a newline or after 64 bytes, the spans are matched by a hash, and the
+// result is the share of the larger blob the matched spans cover.  Bytes
+// after the last newline that do not fill a span are not counted.  Published because rename detection is the part of a diff a
 // person argues with — "that is not the same file" — and a tool that
 // can show the percentage can be argued with productively.
 //
@@ -60,7 +67,28 @@ pub fn diff_blobs(a: Bytes, b: Bytes, o: DiffOptions) -> DiffScript []
 //     println("how alike two blobs are")
 // ```
 pub fn similarity(a: Bytes, b: Bytes) -> Int []
-    todo("git-core-nv.gitdiff.similarity")
+    let max_size = if bytes.len(a) > bytes.len(b)
+        bytes.len(a)
+    else
+        bytes.len(b)
+    if max_size == 0
+        return 100
+    let from = grouped_spans(a)
+    let to = grouped_spans(b)
+    var copied = 0
+    var i = 0
+    var j = 0
+    while i < list.len(from.0) and j < list.len(to.0)
+        if from.0[i] < to.0[j]
+            i = i + 1
+        else if from.0[i] > to.0[j]
+            j = j + 1
+        else
+            copied = copied + smaller(from.1[i], to.1[j])
+            i = i + 1
+            j = j + 1
+    let score = copied * MAX_SCORE / max_size
+    score * 100 / MAX_SCORE
 
 // Split two blobs into the lines git diffs them by, interned against
 // each other.
@@ -87,7 +115,7 @@ pub fn similarity(a: Bytes, b: Bytes) -> Int []
 //     println("two blobs, as the lines git compares")
 // ```
 pub fn tokenise_blobs(a: Bytes, b: Bytes) -> DiffInput []
-    todo("git-core-nv.gitdiff.tokenise_blobs")
+    diffunit.tokenize(bytes.to_str(a), bytes.to_str(b), DiffLines)
 
 // Would git treat this blob as binary?
 //
@@ -107,4 +135,48 @@ pub fn tokenise_blobs(a: Bytes, b: Bytes) -> DiffInput []
 //     println("whether git would call a blob binary")
 // ```
 pub fn is_binary(b: Bytes) -> Bool []
-    todo("git-core-nv.gitdiff.is_binary")
+    match bytes.find_byte(bytes.slice(b, 0, 8000), 0, 0)
+        Some(_) => true
+        None    => false
+
+fn smaller(a: Int, b: Int) -> Int
+    if a < b
+        a
+    else
+        b
+
+// The spans of a blob as two lists: the distinct span hashes in order, and
+// the number of bytes in the spans with each hash.  A carriage return
+// before a newline is not counted in a text blob.
+fn grouped_spans(data: Bytes) -> ([Int], [Int])
+    var all: [Int] = []
+    let text = not is_binary(data)
+    let n = bytes.len(data)
+    var accum1 = 0
+    var accum2 = 0
+    var run = 0
+    for i in 0..n
+        let c = bytes.byte_at(data, i) ?? 0
+        let skip = text and c == '\r' and i + 1 < n and bytes.byte_at(data, i + 1) == Some('\n')
+        if not skip
+            let old1 = accum1
+            accum1 = ((accum1 << 7) ^ (accum2 >> 25)) & MASK32
+            accum2 = ((accum2 << 7) ^ (old1 >> 25)) & MASK32
+            accum1 = (accum1 + c) & MASK32
+            run = run + 1
+            if run >= 64 or c == '\n'
+                list.push(all, ((accum1 + accum2 * 97) & MASK32) * 128 + run)
+                run = 0
+                accum1 = 0
+                accum2 = 0
+    list.sort(all)
+    var hashes: [Int] = []
+    var sizes: [Int] = []
+    for key in all
+        let m = list.len(hashes)
+        if m > 0 and hashes[m - 1] == key / 128
+            sizes[m - 1] = sizes[m - 1] + key % 128
+        else
+            list.push(hashes, key / 128)
+            list.push(sizes, key % 128)
+    (hashes, sizes)

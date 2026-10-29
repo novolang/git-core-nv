@@ -1,8 +1,6 @@
 // gitindex.nv — the index file, which is what `status` is actually
 // about.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THE INDEX IS A CACHE, AND EVERY FIELD IN IT IS THERE TO AVOID READING
 // A FILE.  `git status` in a repository with a hundred thousand files
 // does not hash a hundred thousand files: it compares each entry's
@@ -44,7 +42,13 @@
 // `core.checkStat = minimal` means and what a checkout onto a network
 // filesystem produces — and a comparison that required them to match
 // reports every file modified.
+use std.bytes
+use std.list
+use std.str
+use hashing
 use gitobj
+
+const MASK32 = 4294967295
 
 pub struct GitStat
     ctime_seconds: Int
@@ -93,6 +97,10 @@ pub struct GitIndex
     algo: GitHashAlgo
     // The optional sections, as ranges, in the order they appeared.
     extensions: [GitIndexExtension]
+    // The bytes every path range and every extension range points into:
+    // the file itself for versions 2 and 3, and for version 4 the file
+    // followed by each path written out in full.
+    paths: Bytes
 
 // One index extension, kept verbatim.
 pub struct GitIndexExtension
@@ -120,12 +128,23 @@ pub enum GitIndexFault
     GitIndexBadPrefix(at: Int)
     // An extension whose declared length runs past the file.
     GitIndexBadExtension(at: Int, signature: Str)
+    // An entry with a stage other than 0, where the operation needs a
+    // resolved index.  `at` is the entry's path offset.
+    GitIndexUnmerged(at: Int)
 
 // The standard `Error` implementation.
 impl Error for GitIndexFault
     // One line: what was wrong, and at what byte offset into the index.
     fn message(self) -> Str
-        todo("git-core-nv.gitindex.GitIndexFault.message")
+        match self
+            GitIndexBadSignature                => "git index: the file does not begin with DIRC"
+            GitIndexBadVersion(found)           => "git index: version ${found} is not 2, 3 or 4"
+            GitIndexTruncated(at)               => "git index: the file ends inside the entry at byte ${at}"
+            GitIndexBadStage(at, stage)         => "git index: stage ${stage} of the entry at byte ${at} is not 0 to 3"
+            GitIndexChecksumMismatch            => "git index: the trailing checksum does not match the content"
+            GitIndexBadPrefix(at)               => "git index: the path at byte ${at} drops more than the path before it holds"
+            GitIndexBadExtension(at, signature) => "git index: the ${signature} extension at byte ${at} runs past the file"
+            GitIndexUnmerged(at)                => "git index: the entry at byte ${at} is an unresolved conflict"
 
 // Parse an index file.
 //
@@ -143,7 +162,99 @@ impl Error for GitIndexFault
 //     println("the index, read")
 // ```
 pub fn parse(raw: Bytes, algo: GitHashAlgo) -> Result<GitIndex, GitIndexFault> []
-    todo("git-core-nv.gitindex.parse")
+    let width = gitobj.oid_width(algo)
+    let n = bytes.len(raw)
+    if n < 4 or span_str(raw, 0, 4) != "DIRC"
+        return Err(GitIndexBadSignature)
+    if n < 12 + width
+        return Err(GitIndexTruncated(n))
+    let version = bytes.u32_be_at(raw, 4) ?? 0
+    if version < 2 or version > 4
+        return Err(GitIndexBadVersion(version))
+    let end = n - width
+    if bytes.slice(raw, end, n) != digest(algo, bytes.slice(raw, 0, end))
+        return Err(GitIndexChecksumMismatch)
+    let count = bytes.u32_be_at(raw, 8) ?? 0
+    var entries: [GitIndexEntry] = []
+    var tails: [Bytes] = []
+    var tail_len = 0
+    var previous = bytes.zeros(0)
+    var at = 12
+    for _ in 0..count
+        let fixed = 40 + width + 2
+        if at + fixed > end
+            return Err(GitIndexTruncated(at))
+        let flags = bytes.u16_be_at(raw, at + 40 + width) ?? 0
+        let extended = flags / 16384 % 2 == 1
+        let stage = flags / 4096 % 4
+        let more = if extended
+            2
+        else
+            0
+        if version < 3 and extended
+            return Err(GitIndexBadVersion(version))
+        if at + fixed + more > end
+            return Err(GitIndexTruncated(at))
+        let skip = extended and (bytes.u16_be_at(raw, at + fixed) ?? 0) / 16384 % 2 == 1
+        let st = GitStat { ctime_seconds: word(raw, at), ctime_nanos: word(raw, at + 4),
+                           mtime_seconds: word(raw, at + 8), mtime_nanos: word(raw, at + 12),
+                           dev: word(raw, at + 16), ino: word(raw, at + 20), mode: word(raw, at + 24),
+                           uid: word(raw, at + 28), gid: word(raw, at + 32), size: word(raw, at + 36) }
+        let id = GitOid { bytes: bytes.to_byte_list(bytes.slice(raw, at + 40, at + 40 + width)), algo: algo }
+        let name_at = at + fixed + more
+        if version == 4
+            let pair = match offset_varint(raw, name_at, end)
+                Some(v) => v
+                None    =>
+                    return Err(GitIndexTruncated(name_at))
+            let strip = pair.0
+            let used = pair.1
+            if strip > bytes.len(previous)
+                return Err(GitIndexBadPrefix(name_at))
+            let nul = bytes.find_byte(raw, 0, name_at + used) ?? -1
+            if nul < 0 or nul >= end
+                return Err(GitIndexTruncated(name_at))
+            var full = bytes.concat([bytes.slice(previous, 0, bytes.len(previous) - strip),
+                                     bytes.slice(raw, name_at + used, nul)])
+            list.push(entries, GitIndexEntry { stat: st, oid: id, stage: stage, assume_valid: flags / 32768 % 2 == 1,
+                                               skip_worktree: skip, path_at: n + tail_len, path_len: bytes.len(full) })
+            list.push(tails, full)
+            tail_len = tail_len + bytes.len(full)
+            previous = full
+            at = nul + 1
+        else
+            var len = flags % 4096
+            if len == 4095
+                let nul = bytes.find_byte(raw, 0, name_at) ?? -1
+                if nul < 0 or nul >= end
+                    return Err(GitIndexTruncated(name_at))
+                len = nul - name_at
+            if name_at + len > end
+                return Err(GitIndexTruncated(name_at))
+            list.push(entries, GitIndexEntry { stat: st, oid: id, stage: stage, assume_valid: flags / 32768 % 2 == 1,
+                                               skip_worktree: skip, path_at: name_at, path_len: len })
+            at = at + (fixed + more + len + 8) / 8 * 8
+            if at > end
+                return Err(GitIndexTruncated(name_at))
+    var extensions: [GitIndexExtension] = []
+    while at < end
+        if at + 8 > end
+            return Err(GitIndexTruncated(at))
+        let sig = span_str(raw, at, 4)
+        let size = bytes.u32_be_at(raw, at + 4) ?? 0
+        if at + 8 + size > end
+            return Err(GitIndexBadExtension(at, sig))
+        list.push(extensions, GitIndexExtension { signature: sig, at: at + 8, len: size })
+        at = at + 8 + size
+    let buffer = if version == 4
+        bytes.concat(list.concat([raw], tails))
+    else
+        raw
+    Ok(GitIndex { version: version,
+        entries: entries,
+        algo: algo,
+        extensions: extensions,
+        paths: buffer })
 
 // Write an index back.
 //
@@ -164,7 +275,47 @@ pub fn parse(raw: Bytes, algo: GitHashAlgo) -> Result<GitIndex, GitIndexFault> [
 //     println("the index, back to bytes")
 // ```
 pub fn serialise(ix: GitIndex, paths: Bytes) -> Result<Bytes, GitIndexFault> []
-    todo("git-core-nv.gitindex.serialise")
+    let width = gitobj.oid_width(ix.algo)
+    var version = 2
+    for e in ix.entries
+        if e.skip_worktree
+            version = 3
+    var parts: [Bytes] = [bytes.from_str("DIRC"), bytes.u32_be(version), bytes.u32_be(list.len(ix.entries))]
+    for e in ix.entries
+        if e.stage < 0 or e.stage > 3
+            return Err(GitIndexBadStage(e.path_at, e.stage))
+        if e.path_at < 0 or e.path_len < 0 or e.path_at + e.path_len > bytes.len(paths)
+            return Err(GitIndexTruncated(e.path_at))
+        let extended = e.skip_worktree
+        let name_flag = if e.path_len > 4095
+            4095
+        else
+            e.path_len
+        let flags = bit(e.assume_valid, 32768) + bit(extended, 16384) + e.stage * 4096 + name_flag
+        let st = e.stat
+        var head = bytes.concat([bytes.u32_be(st.ctime_seconds & MASK32), bytes.u32_be(st.ctime_nanos & MASK32),
+                                 bytes.u32_be(st.mtime_seconds & MASK32), bytes.u32_be(st.mtime_nanos & MASK32),
+                                 bytes.u32_be(st.dev & MASK32), bytes.u32_be(st.ino & MASK32),
+                                 bytes.u32_be(st.mode & MASK32), bytes.u32_be(st.uid & MASK32),
+                                 bytes.u32_be(st.gid & MASK32), bytes.u32_be(st.size & MASK32),
+                                 bytes.from_byte_list(e.oid.bytes), bytes.u16_be(flags)])
+        var fixed = 40 + width + 2
+        if extended
+            head = bytes.concat([head, bytes.u16_be(16384)])
+            fixed = fixed + 2
+        let total = (fixed + e.path_len + 8) / 8 * 8
+        list.push(parts, head)
+        list.push(parts, bytes.slice(paths, e.path_at, e.path_at + e.path_len))
+        list.push(parts, bytes.zeros(total - fixed - e.path_len))
+    for x in ix.extensions
+        if x.signature != "EOIE" and x.signature != "IEOT"
+            if x.at < 0 or x.len < 0 or x.at + x.len > bytes.len(paths)
+                return Err(GitIndexBadExtension(x.at, x.signature))
+            list.push(parts, bytes.from_str(x.signature))
+            list.push(parts, bytes.u32_be(x.len))
+            list.push(parts, bytes.slice(paths, x.at, x.at + x.len))
+    let body = bytes.concat(parts)
+    Ok(bytes.concat([body, digest(ix.algo, body)]))
 
 // The entry for this path at this stage, or `None`.
 //
@@ -181,7 +332,20 @@ pub fn serialise(ix: GitIndex, paths: Bytes) -> Result<Bytes, GitIndexFault> []
 //     println("one path's index entry")
 // ```
 pub fn entry_of(ix: GitIndex, paths: Bytes, path: Str, stage: Int) -> ?GitIndexEntry []
-    todo("git-core-nv.gitindex.entry_of")
+    let want = bytes.from_str(path)
+    var lo = 0
+    var hi = list.len(ix.entries)
+    while lo < hi
+        let mid = (lo + hi) / 2
+        let e = ix.entries[mid]
+        let c = compare_keys(paths, e, want, stage)
+        if c == 0
+            return Some(e)
+        if c < 0
+            lo = mid + 1
+        else
+            hi = mid
+    None
 
 // Every path with more than one stage: the unresolved conflicts.
 //
@@ -200,7 +364,14 @@ pub fn entry_of(ix: GitIndex, paths: Bytes, path: Str, stage: Int) -> ?GitIndexE
 //     println("the paths a merge left unresolved")
 // ```
 pub fn conflicts(ix: GitIndex, paths: Bytes) -> [Str] []
-    todo("git-core-nv.gitindex.conflicts")
+    var out: [Str] = []
+    for e in ix.entries
+        if e.stage != 0
+            let name = path_of(e, paths)
+            let m = list.len(out)
+            if m == 0 or out[m - 1] != name
+                list.push(out, name)
+    out
 
 // Would this entry have to be hashed to know whether it changed?
 //
@@ -214,7 +385,11 @@ pub fn conflicts(ix: GitIndex, paths: Bytes) -> [Str] []
 // `dev`/`ino`/`uid`/`gid` only when `core.checkStat` is `default` — so
 // the flags are parameters rather than assumptions, because a checkout
 // on a network filesystem has all four wrong and every file would
-// otherwise be reported modified.
+// otherwise be reported modified.  Times are compared in whole seconds,
+// as in a git built without nanosecond timestamps.  The mode counts when
+// the file type or the owner's execute bit differs, and a regular file
+// cached with size 0 and an id other than the empty blob's was written
+// while racy, so its size says nothing.
 //
 // ```novo
 // use gitindex
@@ -227,13 +402,39 @@ pub fn conflicts(ix: GitIndex, paths: Bytes) -> [Str] []
 // ```
 pub fn needs_rehash(e: GitIndexEntry, current: GitStat, trust_ctime: Bool,
                     check_stat: Bool) -> Bool []
-    todo("git-core-nv.gitindex.needs_rehash")
+    if e.assume_valid or e.skip_worktree
+        return false
+    let was = e.stat
+    let kind = was.mode & 0o170000
+    if kind != (current.mode & 0o170000)
+        return true
+    if kind == 0o100000 and ((was.mode ^ current.mode) & 0o100) != 0
+        return true
+    if (was.mtime_seconds & MASK32) != (current.mtime_seconds & MASK32)
+        return true
+    if trust_ctime and check_stat and (was.ctime_seconds & MASK32) != (current.ctime_seconds & MASK32)
+        return true
+    if check_stat
+        if (was.uid & MASK32) != (current.uid & MASK32) or (was.gid & MASK32) != (current.gid & MASK32)
+            return true
+        if (was.ino & MASK32) != (current.ino & MASK32) or (was.dev & MASK32) != (current.dev & MASK32)
+            return true
+    if (was.size & MASK32) != (current.size & MASK32)
+        return true
+    // A regular file cached with size 0 whose id is not the empty blob was
+    // written while racy, and its size says nothing.
+    kind == 0o100000 and (was.size & MASK32) == 0
+        and not gitobj.oid_eq(e.oid, gitobj.oid_of(GitKindBlob, bytes.zeros(0), e.oid.algo))
 
 // Is this entry racy-clean against an index written at this instant?
 //
 // An entry whose mtime is not older than the index's own write time
 // cannot be distinguished from one modified in the same second, so git
-// treats it as dirty and hashes it.  Published rather than folded into
+// treats it as dirty and hashes it.  The comparison is in whole seconds,
+// as in a git built without nanosecond timestamps, which is how the git
+// shipped with most systems is built; the nanosecond parameter is
+// accepted for a caller that has it and is not consulted.  Published
+// rather than folded into
 // `needs_rehash`, because a tool that reports WHY it hashed a file —
 // and "it was written in the same second as the index" is a real answer
 // people need — cannot get that from a boolean.
@@ -248,7 +449,10 @@ pub fn needs_rehash(e: GitIndexEntry, current: GitStat, trust_ctime: Bool,
 //     println("whether a file changed within the index's own second")
 // ```
 pub fn is_racy(e: GitIndexEntry, index_mtime_seconds: Int, index_mtime_nanos: Int) -> Bool []
-    todo("git-core-nv.gitindex.is_racy")
+    if (e.stat.mode & 0o170000) == 0o160000
+        return false
+    e.stat.mtime_seconds > index_mtime_seconds
+        or e.stat.mtime_seconds == index_mtime_seconds and e.stat.mtime_nanos >= index_mtime_nanos
 
 // The index with this entry added or replaced at its stage.
 //
@@ -266,7 +470,28 @@ pub fn is_racy(e: GitIndexEntry, index_mtime_seconds: Int, index_mtime_nanos: In
 //     println("a path, staged")
 // ```
 pub fn with_entry(ix: GitIndex, e: GitIndexEntry, paths: Bytes) -> GitIndex []
-    todo("git-core-nv.gitindex.with_entry")
+    var out: [GitIndexEntry] = []
+    var placed = false
+    let want = path_of(e, paths)
+    let key = bytes.from_str(want)
+    for old in ix.entries
+        if not placed
+            let c = compare_keys(paths, old, key, e.stage)
+            if c == 0
+                list.push(out, e)
+                placed = true
+            else if c > 0
+                list.push(out, e)
+                list.push(out, old)
+                placed = true
+            else
+                list.push(out, old)
+        else
+            list.push(out, old)
+    if not placed
+        list.push(out, e)
+    GitIndex { version: ix.version, entries: out, algo: ix.algo,
+               extensions: without_extension(ix.extensions, "TREE"), paths: ix.paths }
 
 // The index with every stage of this path removed.
 //
@@ -284,7 +509,12 @@ pub fn with_entry(ix: GitIndex, e: GitIndexEntry, paths: Bytes) -> GitIndex []
 //     println("a path, removed from the index")
 // ```
 pub fn without_path(ix: GitIndex, paths: Bytes, path: Str) -> GitIndex []
-    todo("git-core-nv.gitindex.without_path")
+    var out: [GitIndexEntry] = []
+    for old in ix.entries
+        if path_of(old, paths) != path
+            list.push(out, old)
+    GitIndex { version: ix.version, entries: out, algo: ix.algo,
+               extensions: without_extension(ix.extensions, "TREE"), paths: ix.paths }
 
 // An empty index of this version.
 //
@@ -295,7 +525,7 @@ pub fn without_path(ix: GitIndex, paths: Bytes, path: Str) -> GitIndex []
 //     println("${gitindex.empty(2, GitSha1).version}")
 // ```
 pub fn empty(version: Int, algo: GitHashAlgo) -> GitIndex []
-    todo("git-core-nv.gitindex.empty")
+    GitIndex { version: version, entries: [], algo: algo, extensions: [], paths: bytes.zeros(0) }
 
 // A `stat` block from the numbers a filesystem reported.
 //
@@ -313,7 +543,8 @@ pub fn empty(version: Int, algo: GitHashAlgo) -> GitIndex []
 // ```
 pub fn stat_of(ctime_seconds: Int, ctime_nanos: Int, mtime_seconds: Int, mtime_nanos: Int, dev: Int,
                ino: Int, mode: Int, uid: Int, gid: Int, size: Int) -> GitStat []
-    todo("git-core-nv.gitindex.stat_of")
+    GitStat { ctime_seconds: ctime_seconds, ctime_nanos: ctime_nanos, mtime_seconds: mtime_seconds,
+              mtime_nanos: mtime_nanos, dev: dev, ino: ino, mode: mode, uid: uid, gid: gid, size: size }
 
 // The tree this index would commit, as the entries a tree writer needs.
 //
@@ -336,7 +567,28 @@ pub fn stat_of(ctime_seconds: Int, ctime_nanos: Int, mtime_seconds: Int, mtime_n
 //     println("one directory's worth of a commit")
 // ```
 pub fn tree_level(ix: GitIndex, paths: Bytes, prefix: Str) -> Result<GitTreeLevel, GitIndexFault> []
-    todo("git-core-nv.gitindex.tree_level")
+    var dir = prefix
+    if dir != "" and not str.ends_with(dir, "/")
+        dir = dir + "/"
+    let cut = str.len(dir)
+    var files: [GitTreeEntry] = []
+    var subs: [Str] = []
+    for e in ix.entries
+        if e.stage != 0
+            return Err(GitIndexUnmerged(e.path_at))
+        let full = path_of(e, paths)
+        if str.starts_with(full, dir)
+            let rest = str.slice(full, cut, str.len(full))
+            match str.index(rest, "/")
+                Some(slash) =>
+                    let sub = dir + str.slice(rest, 0, slash + 1)
+                    let m = list.len(subs)
+                    if m == 0 or subs[m - 1] != sub
+                        list.push(subs, sub)
+                None        =>
+                    list.push(files, GitTreeEntry { mode: e.stat.mode, name_at: e.path_at + cut,
+                                                    name_len: e.path_len - cut, oid: e.oid })
+    Ok(GitTreeLevel { entries: files, subdirectories: subs })
 
 // One directory's entries, and the sub-directories still to write.
 pub struct GitTreeLevel
@@ -358,7 +610,10 @@ pub struct GitTreeLevel
 //     println("the cached-tree extension, if there is one")
 // ```
 pub fn extension_of(ix: GitIndex, signature: Str) -> ?GitIndexExtension []
-    todo("git-core-nv.gitindex.extension_of")
+    for x in ix.extensions
+        if x.signature == signature
+            return Some(x)
+    None
 
 // The path an entry names, as a string.
 //
@@ -372,7 +627,7 @@ pub fn extension_of(ix: GitIndex, signature: Str) -> ?GitIndexExtension []
 //     println("one path out of the index")
 // ```
 pub fn path_of(e: GitIndexEntry, paths: Bytes) -> Str []
-    todo("git-core-nv.gitindex.path_of")
+    span_str(paths, e.path_at, e.path_len)
 
 // Which of these paths a `status` would call modified, without hashing
 // the ones it does not have to.
@@ -396,4 +651,70 @@ pub fn path_of(e: GitIndexEntry, paths: Bytes) -> Str []
 // ```
 pub fn paths_to_rehash(ix: GitIndex, paths: Bytes, current: [GitStat], trust_ctime: Bool,
                        check_stat: Bool) -> [Str] []
-    todo("git-core-nv.gitindex.paths_to_rehash")
+    var out: [Str] = []
+    let n = if list.len(current) < list.len(ix.entries)
+        list.len(current)
+    else
+        list.len(ix.entries)
+    for i in 0..n
+        if needs_rehash(ix.entries[i], current[i], trust_ctime, check_stat)
+            list.push(out, path_of(ix.entries[i], paths))
+    out
+
+fn digest(algo: GitHashAlgo, data: Bytes) -> Bytes
+    match algo
+        GitSha1   => hashing.sha1(data)
+        GitSha256 => hashing.sha256(data)
+
+fn span_str(b: Bytes, at: Int, len: Int) -> Str
+    bytes.to_str(bytes.slice(b, at, at + len))
+
+// A 32-bit big-endian number at `at`.
+fn word(b: Bytes, at: Int) -> Int
+    bytes.u32_be_at(b, at) ?? 0
+
+// The offset-encoded number version 4 stores in front of a path, and the
+// number of bytes it took.
+fn offset_varint(b: Bytes, at: Int, end: Int) -> ?(Int, Int)
+    var i = at
+    if i >= end
+        return None
+    var c = bytes.byte_at(b, i) ?? 0
+    var value = c % 128
+    i = i + 1
+    while c >= 128
+        if i >= end
+            return None
+        c = bytes.byte_at(b, i) ?? 0
+        value = (value + 1) * 128 + c % 128
+        i = i + 1
+    Some((value, i - at))
+
+// How the entry orders against a path and a stage: negative when it
+// sorts first, positive when it sorts after.
+fn compare_keys(paths: Bytes, e: GitIndexEntry, path: Bytes, stage: Int) -> Int
+    let shortest = if e.path_len < bytes.len(path)
+        e.path_len
+    else
+        bytes.len(path)
+    for i in 0..shortest
+        let x = bytes.byte_at(paths, e.path_at + i) ?? 0
+        let y = bytes.byte_at(path, i) ?? 0
+        if x != y
+            return x - y
+    if e.path_len != bytes.len(path)
+        return e.path_len - bytes.len(path)
+    e.stage - stage
+
+fn without_extension(xs: [GitIndexExtension], signature: Str) -> [GitIndexExtension]
+    var out: [GitIndexExtension] = []
+    for x in xs
+        if x.signature != signature
+            list.push(out, x)
+    out
+
+fn bit(on: Bool, value: Int) -> Int
+    if on
+        value
+    else
+        0

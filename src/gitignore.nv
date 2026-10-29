@@ -238,9 +238,26 @@ fn rule_matches(r: GitIgnoreRule, rel: Str, is_directory: Bool) -> Bool
             str.slice(r.pattern, 1, str.len(r.pattern))
         else
             r.pattern
-        return wildmatch(pat, rel)
+        return match_path(pat, rel)
     let slash = last_slash(rel)
     wildmatch(r.pattern, str.slice(rel, slash + 1, str.len(rel)))
+
+// A pattern with a slash against a path.  Git compares the part of the
+// pattern before its first wildcard character literally and hands only
+// the rest to the matcher, so a `**` that follows the literal part counts
+// as the start of a pattern: `a**/b` matches `ab`.
+fn match_path(pattern: Str, path: Str) -> Bool
+    let n = str.len(pattern)
+    var literal = 0
+    while literal < n and not is_special(str.byte_at_or(pattern, literal, 0))
+        literal = literal + 1
+    if literal > str.len(path)
+        return false
+    if str.slice(pattern, 0, literal) != str.slice(path, 0, literal)
+        return false
+    if literal == n and literal == str.len(path)
+        return true
+    wildmatch(str.slice(pattern, literal, n), str.slice(path, literal, str.len(path)))
 
 fn last_slash(s: Str) -> Int
     var i = str.len(s) - 1

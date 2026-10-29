@@ -125,3 +125,40 @@ fn test_the_hunks_are_diff_nv_s_and_nothing_new_is_invented() [io]
     let t = gitdiff.tokenise_blobs(bytes.from_str("a\nb\n"), bytes.from_str("a\n"))
     test.assert_eq(list.len(t.a.spans), 2)
     test.assert_eq(list.len(t.b.spans), 1)
+
+@test
+fn test_the_directory_a_file_governs_is_written_the_same_way_however_it_is_spelled() [io]
+    test.case("a leading ./ and a trailing slash are dropped")
+    test.assert_eq_str(gitignore.parse_gitignore("./sub/", "").directory, "sub")
+    test.assert_eq_str(gitignore.parse_gitignore("././//", "").directory, "")
+
+    test.case("a lone dot is the root")
+    test.assert_eq_str(gitignore.parse_gitignore(".", "").directory, "")
+
+    test.case("a carriage return ends a line as a newline does, and a rule alone with one is read")
+    match gitignore.parse_rule("*.o\r")
+        None    => test.assert(false)
+        Some(r) => test.assert_eq_str(r.pattern, "*.o")
+
+    test.case("a trailing space is dropped unless a backslash escapes it")
+    match gitignore.parse_rule("a   ")
+        None    => test.assert(false)
+        Some(r) => test.assert_eq_str(r.pattern, "a")
+    match gitignore.parse_rule("a\\ ")
+        None    => test.assert(false)
+        Some(r) => test.assert_eq_str(r.pattern, "a\\ ")
+    match gitignore.parse_rule("a\\")
+        None    => test.assert(false)
+        Some(r) => test.assert_eq_str(r.pattern, "a\\")
+
+    test.case("a bang alone and a slash alone are no rule")
+    test.assert_none(gitignore.parse_rule("!"))
+    test.assert_none(gitignore.parse_rule("/"))
+    test.assert_none(gitignore.parse_rule("   "))
+
+    test.case("a file governs only the paths below its directory")
+    let sub = gitignore.parse_gitignore("sub", "x\n")
+    test.assert(gitignore.gitignore_matches([sub], "sub/x", false))
+    test.assert(gitignore.gitignore_matches([sub], "x", false) == false)
+    test.assert(gitignore.gitignore_matches([sub], "sub", false) == false)
+    test.assert(gitignore.gitignore_matches([sub], "other/sub/x", false) == false)

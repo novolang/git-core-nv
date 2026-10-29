@@ -1,0 +1,283 @@
+// gitpack_refusal_tests.nv — what this package says when a pack, an index or a delta is damaged,
+// and the one-line message of every fault.
+//
+// The indexes below are built here to the layout in gitformat-pack and read back by
+// `git show-index` in gitpack_delta_tests.nv; the damaged ones name the cause.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use hashing
+use gitobj
+use gitpack
+
+fn fill(v: Int, n: Int) -> Bytes
+    bytes.fill(bytes.zeros(n), 0, n, v)
+
+fn seal(body: Bytes) -> Bytes
+    bytes.concat([body, hashing.sha1(body)])
+
+// A version 2 index of `n` objects whose ids all start with the same byte.
+fn index_of(n: Int) -> Bytes
+    var fan: [Bytes] = []
+    for i in 0..256
+        if i < 17
+            list.push(fan, bytes.u32_be(0))
+        else
+            list.push(fan, bytes.u32_be(n))
+    var ids: [Bytes] = []
+    var crcs: [Bytes] = []
+    var offsets: [Bytes] = []
+    for k in 0..n
+        list.push(ids, bytes.concat([bytes.u8(17), bytes.zeros(18), bytes.u8(k)]))
+        list.push(crcs, bytes.u32_be(0))
+        list.push(offsets, bytes.u32_be(100 + k))
+    seal(bytes.concat(list.concat(list.concat(list.concat(list.concat([bytes.from_byte_list([255, 116, 79, 99]), bytes.u32_be(2)], fan), ids),
+        list.concat(crcs, offsets)),
+    [bytes.zeros(20)])))
+
+fn index_fault(idx: Bytes) -> Str
+    match gitpack.parse_index(idx, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_damaged_index_is_refused_with_the_cause() [io]
+    test.case("a good one")
+    test.assert_eq_str(index_fault(index_of(3)), "ok")
+
+    test.case("nothing")
+    test.assert_eq_str(index_fault(bytes.zeros(0)), "git pack: the index is cut short or out of order at byte 0")
+
+    test.case("a version git does not have")
+    test.assert_eq_str(index_fault(bytes.concat([bytes.from_byte_list([255, 116, 79, 99]), bytes.u32_be(3), bytes.zeros(1100)])),
+                       "git pack: index version 3 is not 1 or 2")
+
+    test.case("a fanout table that goes down")
+    var down: [Bytes] = []
+    for i in 0..256
+        if i == 5
+            list.push(down, bytes.u32_be(9))
+        else
+            list.push(down, bytes.u32_be(0))
+    test.assert_eq_str(index_fault(bytes.concat(down)), "git pack: the index is cut short or out of order at byte 24")
+
+    test.case("a body shorter than the fanout says")
+    test.assert_eq_str(index_fault(bytes.slice(index_of(3), 0, 1100)),
+        "git pack: the index is cut short or out of order at byte 1100")
+
+    test.case("a body with a large-offset table that is not a whole number of entries")
+    test.assert_eq_str(index_fault(bytes.concat([index_of(3), bytes.zeros(3)])),
+        "git pack: the index is cut short or out of order at byte 1159")
+
+    test.case("a version 1 index of the wrong length")
+    test.assert_eq_str(index_fault(bytes.concat(list.concat(down, []))),
+        "git pack: the index is cut short or out of order at byte 24")
+    var flat: [Bytes] = []
+    for i in 0..256
+        list.push(flat, bytes.u32_be(1))
+    test.assert_eq_str(index_fault(bytes.concat(list.concat(flat, [bytes.zeros(10)]))),
+        "git pack: the index is cut short or out of order at byte 1034")
+
+@test
+fn test_the_lookups_in_an_index_answer_none_when_there_is_nothing_to_find() [io]
+    let idx = index_of(3)
+    match gitpack.parse_index(idx, GitSha1)
+        Err(_) => test.assert(false)
+        Ok(ix) =>
+            test.case("an id that is in the index")
+            let first = gitpack.oid_at(ix, idx, 0) ?? gitobj.null_oid(GitSha1)
+            test.assert(gitpack.offset_of(ix, idx, first) == Some(100))
+
+            test.case("an id that is not, in a bucket that is not empty")
+            let near = GitOid { bytes: bytes.to_byte_list(bytes.concat([bytes.u8(17), bytes.zeros(18), bytes.u8(9)])),
+                algo: GitSha1 }
+            test.assert_none(gitpack.offset_of(ix, idx, near))
+
+            test.case("an id before the first and after the last")
+            let low = GitOid { bytes: bytes.to_byte_list(bytes.concat([bytes.u8(16), bytes.zeros(19)])),
+                algo: GitSha1 }
+            test.assert_none(gitpack.offset_of(ix, idx, low))
+            let high = GitOid { bytes: bytes.to_byte_list(bytes.concat([bytes.u8(17), bytes.from_byte_list([255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255,
+                255])])),
+            algo: GitSha1 }
+            test.assert_none(gitpack.offset_of(ix, idx, high))
+
+            test.case("an id from the other hash")
+            test.assert_none(gitpack.offset_of(ix, idx, gitobj.null_oid(GitSha256)))
+
+            test.case("prefixes: too long, not hex, one digit, two digits, odd")
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, str.repeat("1", 41))), 0)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "1x")), 0)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "1")), 3)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "11")), 3)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "110")), 3)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "1100000000000000000000000000000000000001")),
+                1)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "12")), 0)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "2")), 0)
+            test.assert_eq(list.len(gitpack.oids_with_prefix(ix, idx, "")), 3)
+
+fn entry_fault(pack: Bytes, at: Int) -> Str
+    match gitpack.parse_entry_header(pack, at, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_an_entry_header_is_read_or_refused_where_it_stops() [io]
+    test.case("a tag of five bytes")
+    match gitpack.parse_entry_header(bytes.from_byte_list([0x45]), 0, GitSha1)
+        Ok(h)  =>
+            test.assert_eq(h.size, 5)
+            test.assert_eq(h.payload_at, 1)
+            test.assert(h.kind == GitPackWhole(GitKindTag))
+        Err(_) => test.assert(false)
+
+    test.case("a size that continues over two bytes")
+    match gitpack.parse_entry_header(bytes.from_byte_list([0xb5, 0x01]), 0, GitSha1)
+        Ok(h)  =>
+            test.assert_eq(h.size, 21)
+            test.assert_eq(h.payload_at, 2)
+        Err(_) => test.assert(false)
+
+    test.case("a size that never ends")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0xb5, 0xff, 0xff]), 0),
+        "git pack: the compressed data of the entry at byte 0 is not a complete zlib stream of its size")
+
+    test.case("a size of more than nine bytes")
+    test.assert_eq_str(entry_fault(fill(0xff, 12), 0),
+        "git pack: the compressed data of the entry at byte 0 is not a complete zlib stream of its size")
+
+    test.case("an offset delta cut short")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0x65, 0x80]), 0),
+        "git pack: the compressed data of the entry at byte 0 is not a complete zlib stream of its size")
+
+    test.case("a reference delta cut short")
+    test.assert_eq_str(entry_fault(bytes.concat([bytes.u8(0x75), bytes.zeros(10)]), 0),
+        "git pack: the compressed data of the entry at byte 0 is not a complete zlib stream of its size")
+
+    test.case("the reserved type, type zero, and an offset outside the bytes")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0x55]), 0),
+        "git pack: the entry at byte 0 has a type the format reserves")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0x05]), 0),
+        "git pack: the entry at byte 0 has a type the format reserves")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0x35]), 5),
+        "git pack: the compressed data of the entry at byte 5 is not a complete zlib stream of its size")
+    test.assert_eq_str(entry_fault(bytes.from_byte_list([0x35]), -1),
+        "git pack: the compressed data of the entry at byte -1 is not a complete zlib stream of its size")
+
+    test.case("a reference delta names its base")
+    match gitpack.parse_entry_header(bytes.concat([bytes.u8(0x75), bytes.zeros(20)]), 0, GitSha1)
+        Ok(h)  =>
+            test.assert_eq(h.payload_at, 21)
+            test.assert(h.kind == GitPackRefDelta(gitobj.null_oid(GitSha1)))
+        Err(_) => test.assert(false)
+
+    test.case("the offset encoding runs off the end, or past ten bytes, or starts outside")
+    test.assert_none(gitpack.parse_ofs_delta_base(bytes.from_byte_list([0x80]), 0))
+    test.assert_none(gitpack.parse_ofs_delta_base(fill(0x80, 12), 0))
+    test.assert_none(gitpack.parse_ofs_delta_base(bytes.from_byte_list([1]), 5))
+    test.assert_none(gitpack.parse_ofs_delta_base(bytes.from_byte_list([1]), -1))
+
+@test
+fn test_every_fault_has_a_one_line_message() [io]
+    test.assert_eq_str(GitPackBadVersion(5).message(), "git pack: version 5 is not 2 or 3")
+    test.assert_eq_str(GitPackTooDeep(30, 4).message(), "git pack: the delta chain at byte 30 is deeper than 4")
+    test.assert_eq_str(GitPackCycle(30).message(), "git pack: the delta at byte 30 points at or after itself")
+    test.assert_eq_str(GitPackDeltaOutOfRange(7).message(),
+        "git pack: an instruction at byte 7 of a delta reaches outside its base")
+    test.assert_eq_str(GitPackDeltaSizeMismatch(7, 9).message(),
+        "git pack: a delta declares 7 bytes and 9 were found")
+    test.assert_eq_str(GitPackMissingBase("ab").message(), "git pack: the base ab of a delta is not in the pack")
+    test.assert_eq_str(GitPackIndexMismatch.message(), "git pack: the index belongs to another pack")
+    test.assert_eq_str(GitPackBadSignature.message(), "git pack: the file does not begin with PACK")
+
+fn delta_fault(base: Bytes, delta: Bytes, l: GitPackLimits) -> Str
+    match gitpack.apply_delta(base, delta, l)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_delta_is_refused_before_it_is_allocated() [io]
+    let base = bytes.from_str("0123456789")
+    test.case("a delta shorter than a header and an instruction")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 0]), gitpack.default_limits()),
+        "git pack: an instruction at byte 0 of a delta reaches outside its base")
+
+    test.case("a size cut off in the middle")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 0x80, 0x80, 0x80]), gitpack.default_limits()),
+        "git pack: an instruction at byte 0 of a delta reaches outside its base")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([0x80, 0x80, 0x80, 0x80]), gitpack.default_limits()),
+        "git pack: an instruction at byte 0 of a delta reaches outside its base")
+
+    test.case("a result larger than the limit is refused on the claim")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 100, 1, 1]), gitpack.limits(50, 50)),
+        "git pack: the object at byte 0 claims 100 bytes, and the limit is 50")
+
+    test.case("a copy whose operands are cut short, in the offset and in the size")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 5, 0x81]), gitpack.default_limits()),
+        "git pack: an instruction at byte 0 of a delta reaches outside its base")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 5, 0x90]), gitpack.default_limits()),
+        "git pack: an instruction at byte 0 of a delta reaches outside its base")
+
+    test.case("a copy whose offset operands are cut short")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 5, 0x83, 1]), gitpack.default_limits()),
+        "git pack: an instruction at byte 2 of a delta reaches outside its base")
+
+    test.case("a copy whose size operands are cut short")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 5, 0xb0, 1]), gitpack.default_limits()),
+        "git pack: an instruction at byte 2 of a delta reaches outside its base")
+
+    test.case("a copy that is more than the result declared, and an insert that is")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 2, 0x90, 5]), gitpack.default_limits()),
+        "git pack: a delta declares 2 bytes and 5 were found")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 2, 3, 97, 98, 99]), gitpack.default_limits()),
+        "git pack: a delta declares 2 bytes and 3 were found")
+
+    test.case("an insert that runs past the delta")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 4, 4, 97, 98]), gitpack.default_limits()),
+        "git pack: an instruction at byte 2 of a delta reaches outside its base")
+
+    test.case("and a good one")
+    test.assert_eq_str(delta_fault(base, bytes.from_byte_list([10, 3, 0x91, 2, 3]), gitpack.default_limits()), "ok")
+
+@test
+fn test_a_reader_that_is_not_waiting_for_a_base_refuses_one() [io]
+    match gitpack.read_at(12, gitpack.default_limits(), GitSha1)
+        GitPackNeeds(rd, r) =>
+            test.assert_eq(gitpack.depth_of(r), 0)
+            match gitpack.supply_base(r, GitKindBlob, bytes.zeros(0))
+                Ok(_)  => test.assert(false)
+                Err(e) => test.assert_eq_str(e.message(), "git pack: the base  of a delta is not in the pack")
+        _                   => test.assert(false)
+
+@test
+fn test_a_pack_and_an_index_are_a_pair_only_when_their_checksums_agree() [io]
+    let pack = bytes.concat([bytes.zeros(40), fill(7, 20)])
+    let matching = bytes.concat([bytes.zeros(1100), fill(7, 20), bytes.zeros(20)])
+    let other = bytes.concat([bytes.zeros(1100), fill(8, 20), bytes.zeros(20)])
+    test.assert(gitpack.index_matches_pack(pack, matching))
+    test.assert(gitpack.index_matches_pack(pack, other) == false)
+    test.assert(gitpack.index_matches_pack(bytes.zeros(4), matching) == false)
+    test.assert(gitpack.index_matches_pack(pack, bytes.zeros(4)) == false)
+    let pack32 = bytes.concat([bytes.zeros(40), fill(7, 32)])
+    let matching32 = bytes.concat([bytes.zeros(1100), fill(7, 32), bytes.zeros(32)])
+    test.assert(gitpack.index_matches_pack(pack32, matching32))

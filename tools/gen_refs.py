@@ -237,4 +237,71 @@ for i in range(0, 9):
     ok = run(['git', '-C', r2, 'rev-parse', '--verify', '-q', name], check=False).returncode == 0
     w('    test.case("a chain of %d")' % (i + 1))
     w('    test.assert(gitref.resolve(chain(%d), "%s") == %s)' % (i + 1, name, ('Some(gitobj.oid_of_hex("%s", GitSha1) ?? gitobj.null_oid(GitSha1))' % cc) if ok else 'None'))
+
+# --- merge of loose and packed refs, and pattern selection
+m = new_repo = None
+mrepo = tempfile.mkdtemp(prefix='gitmerge')
+run(['git', 'init', '-q', mrepo])
+git(mrepo, 'config', 'user.name', 'A'); git(mrepo, 'config', 'user.email', 'a@x.y')
+for i in range(3):
+    open(mrepo + '/f', 'w').write('v%d\n' % i)
+    git(mrepo, 'add', 'f'); git(mrepo, 'commit', '-q', '-m', 'c%d' % i)
+    git(mrepo, 'tag', 'old%d' % i)
+git(mrepo, 'branch', '-M', 'main')
+git(mrepo, 'branch', 'topic', 'old0')
+git(mrepo, 'tag', '-a', '-m', 'ann', 'v1', 'old1')
+git(mrepo, 'update-ref', 'refs/remotes/origin/main', 'old2')
+git(mrepo, 'pack-refs', '--all')
+git(mrepo, 'update-ref', 'refs/heads/topic', 'old2')       # a loose file over a packed ref
+git(mrepo, 'update-ref', 'refs/heads/fresh', 'old1')       # loose only
+git(mrepo, 'tag', 'old3', 'old0')                          # loose only
+git(mrepo, 'update-ref', '-d', 'refs/tags/old1')           # gone from packed-refs
+loose_files = []
+base = mrepo + '/.git/'
+for root, _, files in os.walk(base + 'refs'):
+    for f in files:
+        full = os.path.join(root, f)
+        loose_files.append((full[len(base):], open(full).read()))
+loose_files.sort()
+packed_text = open(base + 'packed-refs').read()
+final = git(mrepo, 'for-each-ref', '--format=%(refname) %(objectname)').strip().split('\n')
+
+w('@test')
+w('fn test_loose_refs_win_over_packed_ones_as_for_each_ref_lists_them() [io]')
+w('    var loose: [GitRef] = []')
+for name, content in loose_files:
+    w('    match gitref.parse_loose_ref("%s", name_of("%s"), GitSha1)' % (name, hexq(content)))
+    w('        Ok(r) => list.push(loose, r)')
+    w('        Err(_) => test.assert(false)')
+w('    match gitref.parse_packed_refs(name_of("%s"), GitSha1)' % hexq(packed_text))
+w('        Err(_) => test.assert(false)')
+w('        Ok(p) =>')
+w('            let merged = gitref.merge_sources(loose, p)')
+w('            test.assert_eq(list.len(merged), %d)' % len(final))
+for i, l in enumerate(final):
+    n, o = l.split(' ')
+    w('            test.assert_eq_str(merged[%d].name, "%s")' % (i, n))
+    w('            test.assert_eq_str(gitref.serialise_loose_ref(merged[%d]), "%s\\n")' % (i, o))
+packed_names = [l.split(' ')[1] for l in packed_text.split('\n') if l and l[0] not in '#^']
+w('            test.case("a null loose ref deletes the packed one")')
+w('            let tomb = GitRef { name: "%s", target: GitRefDirect(gitobj.null_oid(GitSha1)), peeled: None }' % packed_names[0])
+w('            let cut = gitref.merge_sources([tomb], p)')
+w('            test.assert_eq(list.len(cut), %d)' % (len(packed_names) - 1))
+fdst = tempfile.mkdtemp(prefix='gitfetch')
+run(['git', 'init', '-q', fdst])
+for pat in ('refs/tags/*', 'refs/heads/*', 'refs/remotes/*', 'refs/*', 'refs/heads/main', 'refs/heads/nothing', 'refs/tags/old2', 'refs/remotes/origin/*'):
+    spec = pat + ':refs/xx/' + ('*' if pat.endswith('*') else 'one')
+    r = run(['git', '-C', fdst, 'fetch', '-n', '--dry-run', '-v', mrepo, spec], check=False)
+    names = []
+    for line in (r.stderr.decode() + r.stdout.decode()).split('\n'):
+        if ' -> refs/xx/' in line:
+            rest = line.split(' -> refs/xx/')[1].strip()
+            names.append(pat if not pat.endswith('*') else pat[:-1] + rest)
+    names.sort()
+    w('            test.case("selecting %s")' % pat)
+    w('            let chosen = gitref.matching(merged, "%s")' % pat)
+    w('            test.assert_eq(list.len(chosen), %d)' % len(names))
+    for k, n in enumerate(names):
+        w('            test.assert_eq_str(chosen[%d].name, "%s")' % (k, n))
+w('')
 open('tests/gitref_git_tests.nv', 'w').write('\n'.join(out) + '\n')

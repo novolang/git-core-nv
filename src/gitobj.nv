@@ -136,7 +136,8 @@ pub struct GitCommit
     // them changes its id.
     extra_headers: [GitHeaderSpan]
 
-// One header line this package does not interpret.
+// One header line this package does not interpret.  A line that is a bare
+// key, with no space and no value, has `value_len` -1.
 pub struct GitHeaderSpan
     key_at: Int
     key_len: Int
@@ -180,6 +181,8 @@ pub enum GitObjFault
     GitBadHeaderLine(at: Int)
     // A tree whose entries are not in git's order, or repeat a name.
     GitTreeOrder(at: Int)
+    // A tree entry whose name is empty or holds a slash.
+    GitBadTreeName(at: Int)
     // The object's bytes hash to something other than the id it was
     // asked for.  The one fault that means the STORE is wrong rather
     // than the writer.
@@ -202,6 +205,7 @@ impl Error for GitObjFault
             GitBadOidWidth(at, wanted, found)   => "git object: the id at byte ${at} is ${found} bytes, and ${wanted} were wanted"
             GitBadHeaderLine(at)                => "git object: the header line at byte ${at} is not 'key value'"
             GitTreeOrder(at)                    => "git tree: the entry at byte ${at} is out of git's order"
+            GitBadTreeName(at)                  => "git tree: the entry at byte ${at} has an empty name or a name with a slash"
             GitOidMismatch(wanted, found)       => "git object: the bytes hash to ${found}, and ${wanted} was asked for"
 
 // The id of these bytes, as this kind, under this hash.
@@ -314,6 +318,8 @@ pub fn parse_tree(payload: Bytes, algo: GitHashAlgo) -> Result<GitTree, GitObjFa
         if nul < 0
             return Err(GitTruncated(sp + 1, 1))
         let id_at = nul + 1
+        if nul == sp + 1 or (bytes.find_byte(payload, '/', sp + 1) ?? n) < nul
+            return Err(GitBadTreeName(at))
         if id_at + width > n
             return Err(GitBadOidWidth(id_at, width, n - id_at))
         let id = GitOid { bytes: bytes.to_byte_list(bytes.slice(payload, id_at, id_at + width)), algo: algo }
@@ -357,6 +363,12 @@ pub fn parse_commit(payload: Bytes) -> Result<GitCommit, GitObjFault> []
             at = eol + 1
         else
             let sp = bytes.find_byte(payload, ' ', at) ?? -1
+            if (sp < 0 or sp > eol) and stage == 4
+                // An extra header may be a bare key; its value length is -1.
+                list.push(extras,
+                    GitHeaderSpan { key_at: at, key_len: eol - at, value_at: eol, value_len: -1 })
+                at = eol + 1
+                continue
             if sp < 0 or sp > eol
                 return Err(GitBadHeaderLine(at))
             let key = span_str(payload, at, sp - at)
@@ -395,8 +407,6 @@ pub fn parse_commit(payload: Bytes) -> Result<GitCommit, GitObjFault> []
             at = eol + 1
     if stage < 4
         return Err(GitTruncated(n, 1))
-    if message_at > n
-        message_at = n
     Ok(GitCommit { tree: tree, parents: parents, author: author, committer: committer,
                    message_at: message_at, message_len: n - message_at, extra_headers: extras })
 
@@ -458,8 +468,6 @@ pub fn parse_tag(payload: Bytes) -> Result<GitTag, GitObjFault> []
             at = eol + 1
     if stage < 3
         return Err(GitTruncated(n, 1))
-    if message_at > n
-        message_at = n
     Ok(GitTag { target: target, target_kind: kind, name_at: name_at, name_len: name_len,
                 tagger: tagger, message_at: message_at, message_len: n - message_at })
 
@@ -525,13 +533,14 @@ pub fn serialise_commit(c: GitCommit, src: Bytes) -> Result<Bytes, GitObjFault> 
     list.push(parts, signature_line("author", c.author, src)!)
     list.push(parts, signature_line("committer", c.committer, src)!)
     for h in c.extra_headers
-        if h.key_at < 0 or h.key_len < 0 or h.value_at < 0 or h.value_len < 0
+        if h.key_at < 0 or h.key_len < 0 or h.value_at < 0
             return Err(GitTruncated(h.key_at, h.key_len))
         if h.key_at + h.key_len > total or h.value_at + h.value_len > total
             return Err(GitTruncated(h.key_at, h.key_len))
         list.push(parts, bytes.slice(src, h.key_at, h.key_at + h.key_len))
-        list.push(parts, bytes.from_str(" "))
-        list.push(parts, bytes.slice(src, h.value_at, h.value_at + h.value_len))
+        if h.value_len >= 0
+            list.push(parts, bytes.from_str(" "))
+            list.push(parts, bytes.slice(src, h.value_at, h.value_at + h.value_len))
         list.push(parts, bytes.from_str("\n"))
     list.push(parts, bytes.from_str("\n"))
     list.push(parts, bytes.slice(src, c.message_at, c.message_at + c.message_len))
@@ -865,8 +874,6 @@ fn octal(b: Bytes, from: Int, to: Int) -> ?Int
     Some(v)
 
 fn octal_str(n: Int) -> Str
-    if n == 0
-        return "0"
     var out = ""
     var v = n
     while v > 0
@@ -874,9 +881,11 @@ fn octal_str(n: Int) -> Str
         v = v / 8
     out
 
-// The id spelled in hex in `[from, to)`: 40 or 64 lowercase digits.
+// The id spelled in hex in `[from, to)`: 40 or 64 digits.  Git reads
+// capitals in a header, so they are read here and written back as
+// lowercase.
 fn hex_oid(b: Bytes, from: Int, to: Int) -> ?GitOid
-    let text = bytes.to_str(bytes.slice(b, from, to))
+    let text = str.lower(bytes.to_str(bytes.slice(b, from, to)))
     match str.len(text)
         40 => oid_of_hex(text, GitSha1)
         64 => oid_of_hex(text, GitSha256)

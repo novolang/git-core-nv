@@ -12,11 +12,6 @@ file to do it. The formats are the ones git documents:
 [git-nv](https://novo-lang.org/packages/git-nv) is built on this package. It
 adds the filesystem, the working tree and the smart HTTP client.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared with
-its full signature, but every body is a `todo()` that panics when called. The
-package is published so its design can be reviewed and depended on before it is
-implemented. Version 0.1.0 will be the first working release.
-
 ## What it is
 
 An **object** is the unit git stores. There are four kinds: a **blob** is a
@@ -86,8 +81,7 @@ fn main() [io]
 The first line prints `e69de29bb2d1d6434b8b29ae775ad8c2e48c5391`, the id git
 gives an empty blob in every repository.
 
-Build and test with `novo pkg build` and `novo test`. Today `novo test` fails on
-purpose: every test reaches a `not implemented` panic.
+Build and test with `novo pkg build` and `novo test`.
 
 ## What the package contains
 
@@ -150,13 +144,15 @@ that buffer must outlive the parsed value.
 7. **A delta chain is bounded at 50 by default, and a cycle is a fault.**
    `GitPackTooDeep` and `GitPackCycle` are answers, not hangs. That default is
    git's own `pack.depth`.
-8. **A thin pack is missing its bases.** Every fetch sends one. `step` answers
-   `GitPackMissingBase`, and the caller looks the base up in its own store and
-   hands it to `gitpack.supply_base`. gitformat-pack, "Thin pack".
-9. **A loose ref beats a packed one, and an empty loose file is a deletion.**
-   Git writes an empty loose file as a tombstone over a packed ref. Merging the
-   two sources by concatenation reports a branch at the commit before its last.
-   `gitref.merge_sources` is the rule. gitrepository-layout, "packed-refs".
+8. **A reference delta names its base by id, and a thin pack leaves some out.**
+   Every fetch sends a thin pack. `step` answers `GitPackWantsBase` with the id.
+   The caller finds the object in the same pack through the index or in its own
+   store, and hands it to `gitpack.supply_base`. gitformat-pack, "Thin pack".
+9. **A loose ref beats a packed one.** After `git pack-refs` and a later update,
+   a repository holds both with different values. Merging the two sources by
+   concatenation reports a branch at the commit before its last.
+   `gitref.merge_sources` is the rule, and a loose ref holding the null id
+   removes the packed ref of that name. gitrepository-layout, "packed-refs".
 10. **A ref name is a file path, and a fetch creates refs from names a stranger
     chose.** Check every name with `gitref.check_ref_format`, which answers
     every rule broken rather than the first. git-check-ref-format.
@@ -178,9 +174,13 @@ that buffer must outlive the parsed value.
     is compared only under `core.trustCtime`, and `dev`, `ino`, `uid` and `gid`
     only under `core.checkStat = default`. A checkout on a network filesystem
     has all four wrong, and every file would otherwise be reported modified.
+    Times are compared in whole seconds, as in a git built without nanosecond
+    timestamps.
 16. **Index version 4 prefix-compresses its paths.** `gitindex.parse` undoes
-    that, so a caller never sees the difference. `gitindex.serialise` writes
-    version 2 unless an entry needs 3, which is git's own rule.
+    that, and `GitIndex.paths` is the buffer the path ranges point into, so a
+    caller never sees the difference. `gitindex.serialise` writes version 2
+    unless an entry needs 3, which is git's own rule. Changing the entries drops
+    the cached tree extension, which no longer describes the index.
     gitformat-index, "Extensions".
 17. **A `.gitignore` pattern with no slash matches at any depth, and one with a
     slash is anchored.** `build/` and `*/build` therefore mean different things.
@@ -199,7 +199,9 @@ that buffer must outlive the parsed value.
 21. **Tokenise both blobs in one call.** `gitdiff.tokenise_blobs` interns the
     two sides into one table. Token ids from two separate calls are unrelated
     and must not be compared.
-22. **Ranges point into the buffer you passed.** `GitTreeEntry.name_at`,
+22. **A tree entry's id is stored without a length.** `gitobj.parse_tree` takes
+    the repository's hash algorithm for that reason.
+23. **Ranges point into the buffer you passed.** `GitTreeEntry.name_at`,
     `GitCommit.message_at` and `GitIndexEntry.path_at` are offsets, not copies.
     `gitobj.span_str` and `gitindex.path_of` turn one into a string.
 
@@ -222,6 +224,11 @@ that buffer must outlive the parsed value.
   crafted collisions. This package uses plain SHA-1. For every object anyone has
   committed the two agree. For a crafted collision this package produces an id
   and git refuses.
+- **The spellings git reads and does not write back.** A tree entry mode with a
+  leading zero is read and written without it. A signature zone of `-0000` is
+  read as `+0000`. Capital letters in a commit header's id are written back as
+  lowercase. A round trip through this package gives a different id for such an
+  object.
 - **Rename detection across a whole diff.** `gitdiff.similarity` is the
   percentage a rename carries. Pairing added and deleted paths by it is the
   caller's.
@@ -249,58 +256,28 @@ that buffer must outlive the parsed value.
 ## Tests
 
 ```bash
+novo test tests/gitobj_git_tests.nv      # ids, trees, commits and tags against git
 novo test tests                          # every suite
-novo test tests/gitobj_tests.nv          # the ids, and the tree order
-novo test tests/gitpack_tests.nv         # the pack numbers, and the offset delta
-novo test tests/gitref_tests.nv          # the ref-name rules
-novo test tests/gitindex_tests.nv        # the stat cache, and the racy second
-novo test tests/gitignore_tests.nv       # the ignore grammar, and the blob diff
+bash tests/coverage.sh                   # the line coverage over src/
 ```
 
-| Suite | Tests |
+Every answer is compared with the git installed on the machine that
+generated the test data, and the generators are in `tools/`. Each prints the
+file it writes under `tests/`.
+
+| Generator | What git is asked |
 | --- | --- |
-| `gitobj_tests.nv` | 12 |
-| `gitpack_tests.nv` | 8 |
-| `gitref_tests.nv` | 8 |
-| `gitindex_tests.nv` | 8 |
-| `gitignore_tests.nv` | 8 |
+| `gen_objects.py` | `hash-object`, `ls-tree` and `log` for blobs, trees, commits and tags in a SHA-1 and a SHA-256 repository. |
+| `gen_hostile_objects.py` | `hash-object`, which checks an object as `git fsck` does, for damaged commits, tags and trees. |
+| `gen_refs.py` | `check-ref-format` for a corpus of names, `pack-refs`, `rev-parse`, `for-each-ref` and `fetch` for ref files, short names, symbolic chains and patterns. |
+| `gen_ignore.py` | `check-ignore` for paths under several ignore files, `ls-files --exclude` for a matrix of patterns and paths, `diff-tree -M` for similarities and `diff --numstat --minimal` for line diffs. |
+| `gen_index.py` | `ls-files --stage --debug`, `write-tree`, `update-index` and `diff-files` for six index files, the stat comparison under each setting of `core.trustCtime` and `core.checkStat`, and the order of a shuffled set of entries. |
+| `gen_pack.py` | `repack`, `pack-objects --thin`, `index-pack` and `verify-pack` for packs with offset deltas, reference deltas, a version 1 index, SHA-256 and a thin pack. |
+| `gen_delta.py` | `index-pack` and `show-index` for deltas written by hand, a chain of 52, damaged packs and an index with offsets past 2 GiB. |
 
-`novo test` fails on purpose today. Every assertion reaches a `not implemented:
-git-core-nv.<module>.<fn>` panic, because every body is a `todo()`. The tests
-are the specification the implementation will have to satisfy.
-
-The reference data is git's own. The empty-blob id `e69de29b…` and the empty-tree
-id `4b825dc6…` are the constants `EMPTY_BLOB_SHA1_HEX` and `EMPTY_TREE_SHA1_HEX`
-in git's `hash.c`. The pack numbers are `Documentation/technical/pack-format.txt`
-and `packfile.c`: the `PACK` signature, versions 2 and 3, the reserved type 5,
-the depth of 50, and the offset-delta continuation that adds one before
-shifting. The ref names are the accepted and refused cases of git's
-`t/t1402-check-ref-format.sh`. The index facts are
-`Documentation/technical/index-format.txt` and `read-cache.c`. The ignore pattern
-pairs are the shapes in git's `t/t0008-ignores.sh`, and the binary threshold is
-git's `buffer_is_binary`.
-
-libgit2 is the reference implementation the fixtures are checked against, and
-gitoxide's `gix-object`, `gix-pack`, `gix-ref` and `gix-index` are the crates
-this package's module split follows.
-
-## Implementation status
-
-| Item | Implemented |
-| --- | --- |
-| `gitobj`'s eight types, from `GitHashAlgo` to `GitFramed`, and `impl Error for GitObjFault` | declared |
-| `gitobj`'s 24 functions, from `oid_of` to `loose_path` | no |
-| `gitpack`'s eight types, from `GitPackKind` to `GitPackEntry`, and `impl Error for GitPackFault` | declared |
-| `gitpack`'s 16 functions, from `default_limits` to `depth_of` | no |
-| `gitref`'s four types, from `GitRefTarget` to `GitPackedRefs`, and `impl Error for GitRefNameFault` | declared |
-| `gitref`'s 15 functions, from `check_ref_format` to `head_name` | no |
-| `gitindex`'s six types, from `GitStat` to `GitTreeLevel`, and `impl Error for GitIndexFault` | declared |
-| `gitindex`'s 14 functions, from `parse` to `paths_to_rehash` | no |
-| `gitignore`'s three types, from `GitIgnoreFile` to `GitIgnoreMatch` | declared |
-| `gitignore`'s five functions, from `parse_gitignore` to `parse_rule` | no |
-| `gitdiff`'s four functions: `diff_blobs`, `similarity`, `tokenise_blobs`, `is_binary` | no |
-
-78 public functions and four `Error` implementations, every body a `todo()`.
+The `*_refusal_tests.nv` suites pin the fault, and the byte offset it names,
+for each way a file can be damaged. They also check the one-line message of
+every fault. They are written by hand.
 
 ## Licence
 

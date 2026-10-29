@@ -1,0 +1,403 @@
+// gitobj_refusal_tests.nv — what this package says when an object is damaged, and the
+// one-line message of every fault.
+//
+// The faults are pinned with the byte offset they report.  Whether git refuses the same
+// payloads is checked in gitobj_hostile_tests.nv; the cases here are the ones that
+// name the cause.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use gitobj
+
+fn unframe_fault(text: Str) -> Str
+    match gitobj.unframe(bytes.from_str(text))
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_stored_object_with_a_damaged_header_is_refused_with_the_cause() [io]
+    test.case("no terminator")
+    test.assert_eq_str(unframe_fault("blob 3"), "git object: no 'kind length' header ends at byte 6")
+
+    test.case("no space")
+    test.assert_eq_str(unframe_fault("blob3\u{0}abc"), "git object: no 'kind length' header ends at byte 5")
+
+    test.case("a kind that is not one")
+    test.assert_eq_str(unframe_fault("frob 3\u{0}abc"), "git object: 'frob' at byte 0 is not a kind")
+
+    test.case("a length that is not a number")
+    test.assert_eq_str(unframe_fault("blob x\u{0}abc"), "git object: no 'kind length' header ends at byte 5")
+
+    test.case("a length with a leading zero")
+    test.assert_eq_str(unframe_fault("blob 03\u{0}abc"), "git object: no 'kind length' header ends at byte 5")
+
+    test.case("a length that is not the payload's")
+    test.assert_eq_str(unframe_fault("blob 5\u{0}abc"), "git object: the header declares 5 bytes and 3 follow")
+
+    test.case("and a good one is read")
+    test.assert_eq_str(unframe_fault("blob 3\u{0}abc"), "ok")
+
+@test
+fn test_every_fault_has_a_one_line_message() [io]
+    test.assert_eq_str(GitUnknownKind(4, "x").message(), "git object: 'x' at byte 4 is not a kind")
+    test.assert_eq_str(GitLengthMismatch(1, 2).message(), "git object: the header declares 1 bytes and 2 follow")
+    test.assert_eq_str(GitBadTreeMode(3, 7).message(),
+        "git tree: the entry at byte 3 has mode 7, which git does not define")
+    test.assert_eq_str(GitTruncated(3, 7).message(), "git object: 7 more bytes were wanted at byte 3")
+    test.assert_eq_str(GitBadOidWidth(3, 20, 12).message(),
+        "git object: the id at byte 3 is 12 bytes, and 20 were wanted")
+    test.assert_eq_str(GitBadHeaderLine(9).message(), "git object: the header line at byte 9 is not 'key value'")
+    test.assert_eq_str(GitTreeOrder(2).message(), "git tree: the entry at byte 2 is out of git's order")
+    test.assert_eq_str(GitBadTreeName(2).message(),
+        "git tree: the entry at byte 2 has an empty name or a name with a slash")
+    test.assert_eq_str(GitOidMismatch("a", "b").message(), "git object: the bytes hash to b, and a was asked for")
+    test.assert_eq_str(GitBadObjectHeader(1).message(), "git object: no 'kind length' header ends at byte 1")
+
+fn written(r: Result<Bytes, GitObjFault>) -> Str
+    match r
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+fn entry(mode: Str, name: Str, id: Bytes) -> Bytes
+    bytes.concat([bytes.from_str(mode + " " + name), bytes.zeros(1), id])
+
+fn twenty() -> Bytes
+    bytes.zeros(20)
+
+fn tree_fault(payload: Bytes) -> Str
+    match gitobj.parse_tree(payload, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_damaged_tree_is_refused_where_it_is_damaged() [io]
+    test.case("a mode with no space after it")
+    test.assert_eq_str(tree_fault(bytes.from_str("100644")), "git object: 1 more bytes were wanted at byte 0")
+
+    test.case("a mode that is not octal")
+    test.assert_eq_str(tree_fault(entry("10x644", "a", twenty())),
+        "git tree: the entry at byte 0 has mode 0, which git does not define")
+
+    test.case("a mode git does not define")
+    test.assert_eq_str(tree_fault(entry("100600", "a", twenty())),
+        "git tree: the entry at byte 0 has mode 33152, which git does not define")
+
+    test.case("a name with no terminator")
+    test.assert_eq_str(tree_fault(bytes.from_str("100644 name")), "git object: 1 more bytes were wanted at byte 7")
+
+    test.case("an id cut short")
+    test.assert_eq_str(tree_fault(bytes.slice(entry("100644", "a", twenty()), 0, 15)),
+        "git object: the id at byte 9 is 6 bytes, and 20 were wanted")
+
+    test.case("an empty name")
+    test.assert_eq_str(tree_fault(entry("100644", "", twenty())),
+        "git tree: the entry at byte 0 has an empty name or a name with a slash")
+
+    test.case("a name with a slash")
+    test.assert_eq_str(tree_fault(entry("100644", "a/b", twenty())),
+        "git tree: the entry at byte 0 has an empty name or a name with a slash")
+
+    test.case("two entries are read one after the other")
+    match gitobj.parse_tree(bytes.concat([entry("100644", "a", twenty()), entry("40000", "b", twenty())]), GitSha1)
+        Ok(t)  => test.assert_eq(list.len(t.entries), 2)
+        Err(_) => test.assert(false)
+
+    test.case("the same tree under SHA-256 has the wrong id width")
+    match gitobj.parse_tree(entry("100644", "a", twenty()), GitSha256)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq_str(e.message(), "git object: the id at byte 9 is 20 bytes, and 32 were wanted")
+
+fn a_tree(names: [Str], modes: [Int]) -> (GitTree, Bytes)
+    var buffer = ""
+    var entries: [GitTreeEntry] = []
+    for i in 0..list.len(names)
+        list.push(entries, GitTreeEntry { mode: modes[i],
+            name_at: str.len(buffer),
+            name_len: str.len(names[i]),
+            oid: gitobj.null_oid(GitSha1) })
+        buffer = buffer + names[i]
+    (GitTree { entries: entries }, bytes.from_str(buffer))
+
+@test
+fn test_a_tree_is_written_only_in_git_s_order_with_modes_git_knows() [io]
+    test.case("in order it is written")
+    let ok = a_tree(["a", "b"], [0o100644, 0o100644])
+    test.assert(gitobj.serialise_tree(ok.0, ok.1) != Err(GitTreeOrder(1)))
+    test.assert(gitobj.entries_sorted(ok.0, ok.1))
+
+    test.case("out of order is refused")
+    let backwards = a_tree(["b", "a"], [0o100644, 0o100644])
+    test.assert(gitobj.entries_sorted(backwards.0, backwards.1) == false)
+    test.assert_eq_str(written(gitobj.serialise_tree(backwards.0, backwards.1)),
+        "git tree: the entry at byte 1 is out of git's order")
+
+    test.case("a repeated name is refused")
+    let twice = a_tree(["a", "a"], [0o100644, 0o100644])
+    test.assert(gitobj.entries_sorted(twice.0, twice.1) == false)
+
+    test.case("a directory sorts as if its name ended in a slash")
+    let dir_first = a_tree(["foo", "foo.txt"], [0o40000, 0o100644])
+    test.assert(gitobj.entries_sorted(dir_first.0, dir_first.1) == false)
+    let file_first = a_tree(["foo.txt", "foo"], [0o100644, 0o40000])
+    test.assert(gitobj.entries_sorted(file_first.0, file_first.1))
+    let plain = a_tree(["foo", "foo.txt"], [0o100644, 0o100644])
+    test.assert(gitobj.entries_sorted(plain.0, plain.1))
+    let longer_dir = a_tree(["foo.txt", "foo"], [0o40000, 0o40000])
+    test.assert(gitobj.entries_sorted(longer_dir.0, longer_dir.1))
+
+    test.case("a mode git does not define is refused")
+    let odd = a_tree(["a"], [0o100600])
+    test.assert_eq_str(written(gitobj.serialise_tree(odd.0, odd.1)),
+        "git tree: the entry at byte 0 has mode 33152, which git does not define")
+
+    test.case("a name outside the buffer is refused")
+    let lost = GitTree { entries: [GitTreeEntry { mode: 0o100644, name_at: 5, name_len: 3, oid: gitobj.null_oid(GitSha1) }] }
+    test.assert_eq_str(written(gitobj.serialise_tree(lost, bytes.from_str("ab"))),
+        "git object: 3 more bytes were wanted at byte 5")
+    test.assert(gitobj.entries_sorted(lost, bytes.from_str("ab")) == false)
+
+fn tree_hex() -> Str
+    "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+fn sig() -> Str
+    "A <a@x.y> 1700000000 +0100"
+
+fn commit_fault(text: Str) -> Str
+    match gitobj.parse_commit(bytes.from_str(text))
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+fn tag_fault(text: Str) -> Str
+    match gitobj.parse_tag(bytes.from_str(text))
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_damaged_commit_is_refused_where_it_is_damaged() [io]
+    let head = "tree " + tree_hex() + "\n"
+    test.case("nothing at all")
+    test.assert_eq_str(commit_fault(""), "git object: 1 more bytes were wanted at byte 0")
+
+    test.case("the first line is not the tree")
+    test.assert_eq_str(commit_fault("parent " + tree_hex() + "\n"),
+        "git object: the header line at byte 0 is not 'key value'")
+
+    test.case("a tree id that is not an id")
+    test.assert_eq_str(commit_fault("tree zz\n"), "git object: the header line at byte 0 is not 'key value'")
+
+    test.case("a parent that is not an id")
+    test.assert_eq_str(commit_fault(head + "parent zz\n"),
+        "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("an author that is not a signature")
+    test.assert_eq_str(commit_fault(head + "author nobody\n"),
+        "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("a committer that is not a signature")
+    test.assert_eq_str(commit_fault(head + "author " + sig() + "\ncommitter nobody\n"),
+        "git object: the header line at byte 80 is not 'key value'")
+
+    test.case("a header with no space and no value before the committer")
+    test.assert_eq_str(commit_fault(head + "author"), "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("headers cut off before the committer")
+    test.assert_eq_str(commit_fault(head + "author " + sig() + "\n"),
+        "git object: 1 more bytes were wanted at byte 80")
+
+    test.case("a header out of order")
+    test.assert_eq_str(commit_fault(head + "committer " + sig() + "\n"),
+        "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("a continuation with no header before it")
+    test.assert_eq_str(commit_fault(" x\n"), "git object: the header line at byte 0 is not 'key value'")
+
+    test.case("a good one, with capitals in the id")
+    test.assert_eq_str(commit_fault("tree " + str.upper(tree_hex()) + "\nauthor " + sig() + "\ncommitter " + sig() + "\n\nm"),
+        "ok")
+
+    test.case("with no blank line, the message is empty")
+    match gitobj.parse_commit(bytes.from_str(head + "author " + sig() + "\ncommitter " + sig() + "\n"))
+        Ok(c)  => test.assert_eq(c.message_len, 0)
+        Err(_) => test.assert(false)
+
+    test.case("a bare extra key keeps no value and is written back as it came")
+    let raw = bytes.from_str(head + "author " + sig() + "\ncommitter " + sig() + "\nencoding\n\nm\n")
+    match gitobj.parse_commit(raw)
+        Ok(c)  =>
+            test.assert_eq(list.len(c.extra_headers), 1)
+            test.assert_eq(c.extra_headers[0].value_len, -1)
+            test.assert(gitobj.serialise_commit(c, raw) == Ok(raw))
+        Err(_) => test.assert(false)
+
+@test
+fn test_a_damaged_tag_is_refused_where_it_is_damaged() [io]
+    let obj = "object " + tree_hex() + "\n"
+    test.case("a first line that is not the object")
+    test.assert_eq_str(tag_fault("type commit\n"), "git object: the header line at byte 0 is not 'key value'")
+
+    test.case("an object that is not an id")
+    test.assert_eq_str(tag_fault("object zz\n"), "git object: the header line at byte 0 is not 'key value'")
+
+    test.case("a type that is not a kind")
+    test.assert_eq_str(tag_fault(obj + "type thing\n"), "git object: 'thing' at byte 53 is not a kind")
+
+    test.case("a header with no space")
+    test.assert_eq_str(tag_fault(obj + "type\n"), "git object: the header line at byte 48 is not 'key value'")
+
+    test.case("a tagger that is not a signature")
+    test.assert_eq_str(tag_fault(obj + "type commit\ntag t\ntagger nobody\n"),
+        "git object: the header line at byte 66 is not 'key value'")
+
+    test.case("a header out of place")
+    test.assert_eq_str(tag_fault(obj + "tag t\n"), "git object: the header line at byte 48 is not 'key value'")
+
+    test.case("a tag cut off before its name")
+    test.assert_eq_str(tag_fault(obj + "type commit\n"), "git object: 1 more bytes were wanted at byte 60")
+
+    test.case("a good one without a tagger or a message")
+    match gitobj.parse_tag(bytes.from_str(obj + "type commit\ntag t\n"))
+        Ok(t)  =>
+            test.assert_none(t.tagger)
+            test.assert_eq(t.message_len, 0)
+        Err(_) => test.assert(false)
+
+fn spanning_commit() -> GitCommit
+    let who = GitSignature { name_at: 0,
+        name_len: 1,
+        email_at: 1,
+        email_len: 1,
+        when_unix: 0,
+        tz_offset_minutes: -90 }
+    GitCommit { tree: gitobj.null_oid(GitSha1),
+        parents: [],
+        author: who,
+        committer: who,
+        message_at: 0,
+        message_len: 2,
+        extra_headers: [] }
+
+@test
+fn test_a_commit_is_written_only_from_spans_inside_its_buffer() [io]
+    let src = bytes.from_str("ab")
+    test.case("a commit that fits is written, with a zone west of Greenwich")
+    match gitobj.serialise_commit(spanning_commit(), src)
+        Ok(b)  => test.assert(str.contains(bytes.to_str(b), "author a <b> 0 -0130\n"))
+        Err(_) => test.assert(false)
+
+    test.case("a message that runs past the buffer")
+    let c = spanning_commit()
+    let long_message = GitCommit { tree: c.tree,
+        parents: c.parents,
+        author: c.author,
+        committer: c.committer,
+        message_at: 1,
+        message_len: 5,
+        extra_headers: [] }
+    test.assert_eq_str(written(gitobj.serialise_commit(long_message, src)),
+        "git object: 5 more bytes were wanted at byte 1")
+
+    test.case("a name that runs past the buffer")
+    let far = GitSignature { name_at: 0,
+        name_len: 9,
+        email_at: 0,
+        email_len: 1,
+        when_unix: 0,
+        tz_offset_minutes: 0 }
+    let bad_name = GitCommit { tree: c.tree,
+        parents: c.parents,
+        author: far,
+        committer: far,
+        message_at: 0,
+        message_len: 0,
+        extra_headers: [] }
+    test.assert_eq_str(written(gitobj.serialise_commit(bad_name, src)),
+        "git object: 9 more bytes were wanted at byte 0")
+
+    test.case("a name at a negative offset")
+    let neg = GitSignature { name_at: -1,
+        name_len: 1,
+        email_at: 0,
+        email_len: 1,
+        when_unix: 0,
+        tz_offset_minutes: 0 }
+    let bad_at = GitCommit { tree: c.tree,
+        parents: c.parents,
+        author: neg,
+        committer: neg,
+        message_at: 0,
+        message_len: 0,
+        extra_headers: [] }
+    test.assert_eq_str(written(gitobj.serialise_commit(bad_at, src)),
+        "git object: 1 more bytes were wanted at byte -1")
+
+    test.case("an extra header that runs past the buffer")
+    let h = GitHeaderSpan { key_at: 0, key_len: 1, value_at: 1, value_len: 9 }
+    let bad_header = GitCommit { tree: c.tree,
+        parents: c.parents,
+        author: c.author,
+        committer: c.committer,
+        message_at: 0,
+        message_len: 0,
+        extra_headers: [h] }
+    test.assert_eq_str(written(gitobj.serialise_commit(bad_header, src)),
+        "git object: 1 more bytes were wanted at byte 0")
+
+    test.case("an extra header at a negative offset")
+    let n = GitHeaderSpan { key_at: -1, key_len: 1, value_at: 0, value_len: 1 }
+    let negative_header = GitCommit { tree: c.tree,
+        parents: c.parents,
+        author: c.author,
+        committer: c.committer,
+        message_at: 0,
+        message_len: 0,
+        extra_headers: [n] }
+    test.assert_eq_str(written(gitobj.serialise_commit(negative_header, src)),
+        "git object: 1 more bytes were wanted at byte -1")
+
+@test
+fn test_ids_are_written_and_read_in_one_spelling() [io]
+    test.case("capitals are not an id")
+    test.assert_none(gitobj.oid_of_hex(str.upper(tree_hex()), GitSha1))
+
+    test.case("a letter past f is not an id")
+    test.assert_none(gitobj.oid_of_hex("g" + str.slice(tree_hex(), 1, 40), GitSha1))
+
+    test.case("an id shortened to a width, below zero, and past its length")
+    let o = gitobj.oid_of_hex(tree_hex(), GitSha1) ?? gitobj.null_oid(GitSha1)
+    test.assert_eq_str(gitobj.oid_abbrev(o, 7), "4b825dc")
+    test.assert_eq_str(gitobj.oid_abbrev(o, -3), "")
+    test.assert_eq_str(gitobj.oid_abbrev(o, 99), tree_hex())
+
+    test.case("a loose object's path")
+    test.assert_eq_str(gitobj.loose_path(o), "objects/4b/825dc642cb6eb9a060e54bf8d69288fbee4904")
+
+    test.case("ids of one width are never ids of another")
+    test.assert(gitobj.oid_eq(o, gitobj.null_oid(GitSha1)) == false)
+    test.assert(gitobj.oid_is_null(gitobj.null_oid(GitSha256)))
+    test.assert(gitobj.oid_eq(gitobj.null_oid(GitSha1), gitobj.null_oid(GitSha256)) == false)
+
+fn author_fault(line: Str) -> Str
+    commit_fault("tree " + tree_hex() + "\nauthor " + line + "\ncommitter " + sig() + "\n\nm")
+
+@test
+fn test_a_signature_is_read_or_refused_by_its_parts() [io]
+    test.case("a name run into the bracket")
+    test.assert_eq_str(author_fault("A<a@x.y> 1 +0000"), "ok")
+
+    test.case("a zone of the wrong length, with no sign, and with a letter")
+    test.assert_eq_str(author_fault("A <a@x.y> 1 +000"), "git object: the header line at byte 46 is not 'key value'")
+    test.assert_eq_str(author_fault("A <a@x.y> 1 *0000"), "git object: the header line at byte 46 is not 'key value'")
+    test.assert_eq_str(author_fault("A <a@x.y> 1 +00x0"), "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("a time that is not a number, or is empty")
+    test.assert_eq_str(author_fault("A <a@x.y> x +0000"), "git object: the header line at byte 46 is not 'key value'")
+    test.assert_eq_str(author_fault("A <a@x.y>  +0000"), "git object: the header line at byte 46 is not 'key value'")
+
+    test.case("the kind words, and a length of nothing")
+    test.assert(gitobj.kind_of_word("tag") == Some(GitKindTag))
+    test.assert_eq_str(unframe_fault("blob \u{0}"), "git object: no 'kind length' header ends at byte 5")
+    test.assert_eq_str(unframe_fault("blob 0\u{0}"), "ok")
+    test.assert_eq_str(unframe_fault("blob 1234567890123456789\u{0}"),
+        "git object: no 'kind length' header ends at byte 5")

@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.1.0 — 2026-10-29
+
+Every body is implemented, and each answer is checked against the git
+installed on the machine that wrote the tests.
+
+- `gitobj`: ids under SHA-1 and SHA-256, framed objects, trees, commits
+  and tags to and from bytes, with every extra commit header kept so a
+  signed commit writes back to its own id.
+- `gitpack`: version 1 and 2 indexes, entry headers, deltas, and a
+  reader that asks its caller for byte ranges and follows offset deltas,
+  reference deltas and thin packs.
+- `gitref`: the rules of `git check-ref-format`, `packed-refs`, loose
+  refs, the merge of the two, short names and symbolic chains.
+- `gitindex`: versions 2, 3 and 4, SHA-1 and SHA-256, merge stages, the
+  extensions, the `stat` comparison and the racy test.
+- `gitignore`: git's wildmatch and the order in which rules decide.
+- `gitdiff`: the lines git diffs by, the similarity percentage that
+  `git diff -M` prints, and the binary test.
+
+Changes to the signatures:
+
+- `gitobj.parse_tree` takes the hash algorithm as a second argument. An
+  entry's id is stored without a length, so the width comes from the
+  repository.
+- `GitTag.tagger` is `?GitSignature`. Old tags carry no tagger line.
+- `GitObjFault` gains `GitTreeOrder` and `GitBadTreeName`.
+- `GitHeaderSpan.value_len` is -1 for a header line that is a bare key.
+- `GitIndex` gains `paths`, the buffer every path range and every
+  extension range points into. For version 4 it is the file followed by
+  each path written out in full. `GitIndexFault` gains `GitIndexUnmerged`.
+- `GitIgnoreRule` gains `line`, counting from 1.
+- `GitPackReader` gains the fields it needs to carry a delta chain.
+  `GitPackStep` gains `GitPackWantsBase`, which `step` answers for a
+  reference delta, and `GitPackFault` gains `GitPackBadIndex`.
+- `GitRefNameFault` gains `GitRefBadLine`.
+
+Behaviour the interface left open, now fixed:
+
+- A mode is the number `st_mode` holds: `mode_is_tree(0o40000)`, and
+  `mode_is_known(0o100644)`.
+- A loose ref holding the null id is the tombstone that
+  `merge_sources` reads as a deletion.
+- A chain of symbolic refs is followed through four links, which is how
+  far git follows one.
+- Times in the index are compared in whole seconds, as in a git built
+  without nanosecond timestamps, and `is_racy` ignores its nanosecond
+  argument.
+- `similarity` follows git's span hash and does not count the bytes
+  after the last newline that fill no span of 64 bytes.
+- A pattern with a slash is matched with its literal prefix taken off
+  first, as git does, so `a**/b` matches `ab`.
+- Capital letters in a commit or tag header id are read, and written
+  back as lowercase.
+
+Known differences from git:
+
+- The SHA-1 is the plain one, not the collision-detecting variant.
+- A tree entry whose mode is spelled with a leading zero is read, and
+  written back without it.
+- A signature zone of `-0000` is read as `+0000`.
+
 ## 0.0.4 — 2026-10-25
 
 A file that names a sibling module's type, function or constant now has the `use` line for that module (E2033, E2003).  No signature and no behaviour changed.

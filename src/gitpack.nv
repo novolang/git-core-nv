@@ -33,12 +33,6 @@
 //
 // NOTHING HERE PERFORMS ANYTHING.  Every row in this module is `[]`.
 
-// How an object sits in a pack.
-//
-// Four whole kinds and two deltas, which is the pack format's own
-// numbering: 1..4 are commit, tree, blob, tag; 6 is an offset delta and
-// 7 a reference delta.  5 is unused and reserved, and a pack that
-// contains one is corrupt rather than from the future.
 use std.bytes
 use std.list
 use std.str
@@ -48,6 +42,12 @@ use gitobj
 
 const FIRST_WINDOW = 4096
 
+// How an object sits in a pack.
+//
+// Four whole kinds and two deltas, which is the pack format's own
+// numbering: 1..4 are commit, tree, blob, tag; 6 is an offset delta and
+// 7 a reference delta.  5 is unused and reserved, and a pack that
+// contains one is corrupt rather than from the future.
 pub enum GitPackKind
     GitPackWhole(kind: GitObjKind)
     // A delta against an object earlier in this same pack, named by how
@@ -498,7 +498,7 @@ pub fn parse_entry_header(pack: Bytes, at: Int,
     var i = at + 1
     var c = first
     while c >= 128
-        if i >= n or shift > 56
+        if i >= n or shift > 49
             return Err(GitPackBadStream(at))
         c = bytes.byte_at(pack, i) ?? 0
         size = size + c % 128 * pow2(shift)
@@ -561,7 +561,7 @@ pub fn parse_ofs_delta_base(pack: Bytes, at: Int) -> ?(Int, Int) []
     var offset = c % 128
     i = i + 1
     while c >= 128
-        if i >= n or i - at >= 10
+        if i >= n or i - at >= 8
             return None
         c = bytes.byte_at(pack, i) ?? 0
         offset = (offset + 1) * 128 + c % 128
@@ -746,16 +746,16 @@ fn size_varint(b: Bytes, at: Int) -> ?(Int, Int)
     var i = at
     var value = 0
     var shift = 0
-    while true
-        if i >= bytes.len(b) or shift > 56
+    var more = true
+    while more
+        if i >= bytes.len(b) or shift > 49
             return None
         let c = bytes.byte_at(b, i) ?? 0
         value = value + c % 128 * pow2(shift)
         shift = shift + 7
         i = i + 1
-        if c < 128
-            return Some((value, i))
-    None
+        more = c >= 128
+    Some((value, i))
 
 fn hex_digit(c: Int) -> Int
     if c >= '0' and c <= '9'

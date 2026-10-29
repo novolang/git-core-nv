@@ -1,20 +1,18 @@
 [package]
 name        = "git-core-nv"
 license     = "Apache-2.0"
-version     = "0.0.4"
-description = "The git object format with no filesystem: blobs, trees, commits and tags to and from bytes under SHA-1 or SHA-256, a packfile reader that asks its caller for byte ranges and resolves delta chains, the reference grammar and packed-refs, the index file with its stat cache, the ignore grammar and the blob diff.  Interface only — every body is a todo()."
+version     = "0.1.0"
+description = "The git object format with no filesystem: blobs, trees, commits and tags to and from bytes under SHA-1 or SHA-256, a packfile reader that asks its caller for byte ranges and resolves delta chains, the reference grammar and packed-refs, the index file with its stat cache, the ignore grammar and the blob diff."
 
 # `license` sits immediately after the name, before any value that could
 # contain a square bracket.  The publish reads it with a pattern that
 # stops at the first `[`, so a description naming an effect row hides it
 # and the release records no licence at all — silently.
 
-# An INTERFACE release: every `pub fn` body is a `todo()`, so the
-# signatures and the effect rows are published and nothing is
-# implemented.  `novo pkg publish` recognises the shape and requires
-# both the draft stability and the 0.0.x version; the first
-# implementation is the 0.1.0 published over it.
-stability   = "draft"
+# `experimental` because no program outside this repository has used the
+# package yet; the tests compare every answer with the installed git, and
+# a consumer may still find a repository shape they did not cover.
+stability   = "experimental"
 
 # `core`, and the whole package is `[]`.  This is the half git-nv's
 # README named: the object model, the packfile reader, the reference

@@ -515,11 +515,9 @@ fn candidate(rule: Int, short: Str) -> Str
 
 fn rule_prefix(rule: Int) -> Str
     match rule
-        0 => ""
         1 => "refs/"
         2 => "refs/tags/"
         3 => "refs/heads/"
-        4 => "refs/remotes/"
         _ => "refs/remotes/"
 
 fn rule_suffix(rule: Int) -> Str

@@ -35,13 +35,6 @@
 // NOTHING HERE PERFORMS ANYTHING.  Every row in this module is `[]` —
 // reading the file is git-nv's `gitrepo`.
 
-// The `stat` data the index caches for one path.
-//
-// Seconds and nanoseconds separately, as the file stores them.  `dev`
-// and `ino` are zero on a filesystem that has none, which is what
-// `core.checkStat = minimal` means and what a checkout onto a network
-// filesystem produces — and a comparison that required them to match
-// reports every file modified.
 use std.bytes
 use std.list
 use std.str
@@ -50,6 +43,13 @@ use gitobj
 
 const MASK32 = 4294967295
 
+// The `stat` data the index caches for one path.
+//
+// Seconds and nanoseconds separately, as the file stores them.  `dev`
+// and `ino` are zero on a filesystem that has none, which is what
+// `core.checkStat = minimal` means and what a checkout onto a network
+// filesystem produces — and a comparison that required them to match
+// reports every file modified.
 pub struct GitStat
     ctime_seconds: Int
     ctime_nanos: Int
@@ -683,7 +683,7 @@ fn offset_varint(b: Bytes, at: Int, end: Int) -> ?(Int, Int)
     var value = c % 128
     i = i + 1
     while c >= 128
-        if i >= end
+        if i >= end or i - at >= 8
             return None
         c = bytes.byte_at(b, i) ?? 0
         value = (value + 1) * 128 + c % 128

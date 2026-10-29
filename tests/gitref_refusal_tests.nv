@@ -1,0 +1,156 @@
+// gitref_refusal_tests.nv — which rule a ref name breaks and where, what a damaged ref file says, and
+// the one-line message of every fault.
+//
+// Whether git takes the same names is checked, name by name, in gitref_git_tests.nv.
+
+use std.test
+use std.list
+use std.str
+use gitobj
+use gitref
+
+fn faults(name: Str) -> [Str]
+    var out: [Str] = []
+    for f in gitref.check_ref_format(name)
+        list.push(out, f.message())
+    out
+
+@test
+fn test_every_rule_is_named_with_its_position() [io]
+    test.case("an empty name")
+    test.assert_eq_str(faults("")[0], "git ref name: a component is empty at byte 0")
+
+    test.case("a leading dot")
+    test.assert_eq_str(faults("refs/.x")[0], "git ref name: a component begins with '.' at byte 5")
+
+    test.case("two dots")
+    test.assert_eq_str(faults("a..b")[0], "git ref name: '..' at byte 1")
+
+    test.case("a name ending in .lock, and one ending in a dot")
+    test.assert_eq_str(faults("refs/a.lock")[0], "git ref name: a name ends in '.' or '.lock' at byte 6")
+    test.assert_eq_str(faults("refs/a.")[0], "git ref name: a name ends in '.' or '.lock' at byte 6")
+
+    test.case("a space, a control byte and a star")
+    test.assert_eq_str(faults("a b")[0], "git ref name: byte 32 at byte 1 is not allowed")
+    test.assert_eq_str(faults("a\u{7f}")[0], "git ref name: byte 127 at byte 1 is not allowed")
+    test.assert_eq_str(faults("a*")[0], "git ref name: byte 42 at byte 1 is not allowed")
+
+    test.case("a reflog expression")
+    test.assert_eq_str(faults("a@{1}")[0], "git ref name: '@{' at byte 1")
+
+    test.case("the bare @")
+    test.assert_eq_str(faults("@")[0], "git ref name: '@' alone is not a name")
+
+    test.case("misplaced slashes")
+    test.assert_eq_str(faults("/a")[0], "git ref name: a misplaced '/' at byte 0")
+    test.assert_eq_str(faults("a/")[0], "git ref name: a misplaced '/' at byte 1")
+    test.assert_eq_str(faults("a//b")[0], "git ref name: a misplaced '/' at byte 2")
+
+    test.case("several rules at once are all reported")
+    test.assert(list.len(faults("../a b.lock")) >= 4)
+
+    test.case("a line of a ref file")
+    test.assert_eq_str(GitRefBadLine(3).message(), "git ref file: line 3 is not an object id and a name")
+
+fn sha() -> Str
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+
+fn packed_fault(text: Str) -> Str
+    match gitref.parse_packed_refs(text, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+fn loose_fault(name: Str, text: Str) -> Str
+    match gitref.parse_loose_ref(name, text, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_damaged_ref_file_is_refused_with_its_line() [io]
+    test.case("a packed-refs file with only a header")
+    test.assert_eq_str(packed_fault("# pack-refs with: peeled\n"), "ok")
+
+    test.case("a comment that is not the header, and blank lines")
+    test.assert_eq_str(packed_fault("# something\n\n" + sha() + " refs/heads/a\n"), "ok")
+
+    test.case("a peeled line before any ref")
+    test.assert_eq_str(packed_fault("^" + sha() + "\n"), "git ref file: line 1 is not an object id and a name")
+
+    test.case("a peeled line that is not an id")
+    test.assert_eq_str(packed_fault(sha() + " refs/tags/a\n^zz\n"),
+        "git ref file: line 2 is not an object id and a name")
+
+    test.case("a line too short, and one with no space")
+    test.assert_eq_str(packed_fault("abc\n"), "git ref file: line 1 is not an object id and a name")
+    test.assert_eq_str(packed_fault(sha() + "x refs/heads/a\n"),
+        "git ref file: line 1 is not an object id and a name")
+
+    test.case("an id that is not hex")
+    test.assert_eq_str(packed_fault("g" + str.slice(sha(), 1, 40) + " refs/heads/a\n"),
+        "git ref file: line 1 is not an object id and a name")
+
+    test.case("a ref name git refuses")
+    test.assert_eq_str(packed_fault(sha() + " refs/heads/../x\n"), "git ref name: '..' at byte 11")
+
+    test.case("a loose file: a name git refuses, an empty file, a bare ref: and a short id")
+    test.assert_eq_str(loose_fault("refs/heads/a b", sha() + "\n"), "git ref name: byte 32 at byte 12 is not allowed")
+    test.assert_eq_str(loose_fault("refs/heads/a", ""), "git ref file: line 1 is not an object id and a name")
+    test.assert_eq_str(loose_fault("HEAD", "ref:\n"), "git ref file: line 1 is not an object id and a name")
+    test.assert_eq_str(loose_fault("HEAD", "ref:   refs/heads/main  \n"), "ok")
+    test.assert_eq_str(loose_fault("refs/heads/a", "abc\n"), "git ref file: line 1 is not an object id and a name")
+
+fn direct(name: Str, hex: Str) -> GitRef
+    GitRef { name: name,
+        target: GitRefDirect(gitobj.oid_of_hex(hex, GitSha1) ?? gitobj.null_oid(GitSha1)),
+        peeled: None }
+
+fn symbolic(name: Str, to: Str) -> GitRef
+    GitRef { name: name, target: GitRefSymbolic(to), peeled: None }
+
+@test
+fn test_references_are_resolved_and_selected_by_name() [io]
+    let refs = [direct("refs/heads/a", sha()),
+        symbolic("HEAD", "refs/heads/a"),
+        symbolic("loop", "loop"),
+        symbolic("lost", "refs/heads/none")]
+
+    test.case("a direct ref, a symbolic ref, a loop and a ref that is not there")
+    test.assert_eq_str(gitobj.oid_hex(gitref.resolve(refs, "refs/heads/a") ?? gitobj.null_oid(GitSha1)), sha())
+    test.assert_eq_str(gitobj.oid_hex(gitref.resolve(refs, "HEAD") ?? gitobj.null_oid(GitSha1)), sha())
+    test.assert_none(gitref.resolve(refs, "loop"))
+    test.assert_none(gitref.resolve(refs, "lost"))
+    test.assert_none(gitref.resolve(refs, "refs/heads/none"))
+
+    test.case("a name no rule expands")
+    test.assert_none(gitref.expand(refs, "nothing"))
+    test.assert_eq_str(gitref.expand(refs, "heads/a") ?? "-", "refs/heads/a")
+
+    test.case("a full name with no shorter spelling")
+    test.assert_eq_str(gitref.shorten(refs, "HEAD"), "HEAD")
+    test.assert_eq_str(gitref.shorten(refs, "refs/heads/a"), "a")
+    test.assert_eq_str(gitref.shorten(refs, "refs/other/x"), "other/x")
+
+    test.case("the three kinds of name")
+    test.assert(gitref.is_branch("refs/heads/a") and gitref.is_tag("refs/tags/a") and gitref.is_remote("refs/remotes/o/a"))
+    test.assert(gitref.is_branch("refs/tags/a") == false and gitref.is_tag("HEAD") == false and gitref.is_remote("refs/heads/a") == false)
+    test.assert_eq_str(gitref.head_name(), "HEAD")
+
+    test.case("a ref carries the commit a tag peels to, or none")
+    test.assert_none(gitref.peeled_of(refs[0]))
+    test.assert_eq_str(gitobj.oid_hex(gitref.peeled_of(GitRef { name: "t",
+        target: GitRefDirect(gitobj.null_oid(GitSha1)),
+        peeled: Some(gitobj.null_oid(GitSha1)) }) ?? gitobj.oid_of_hex(sha(), GitSha1) ?? gitobj.null_oid(GitSha1)),
+    "0000000000000000000000000000000000000000")
+
+    test.case("a symbolic ref written back, and a pattern that matches only itself")
+    test.assert_eq_str(gitref.serialise_loose_ref(refs[1]), "ref: refs/heads/a\n")
+    test.assert_eq(list.len(gitref.matching(refs, "HEAD")), 1)
+    test.assert_eq(list.len(gitref.matching(refs, "refs/heads/*")), 1)
+
+@test
+fn test_a_symbolic_loose_ref_is_kept_when_the_sources_are_merged() [io]
+    let packed = GitPackedRefs { refs: [direct("refs/heads/a", sha())], fully_peeled: false, sorted: true }
+    let merged = gitref.merge_sources([symbolic("refs/remotes/o/HEAD", "refs/remotes/o/a")], packed)
+    test.assert_eq(list.len(merged), 2)
+    test.assert_eq_str(merged[0].name, "refs/heads/a")
+    test.assert_eq_str(gitref.serialise_loose_ref(merged[1]), "ref: refs/remotes/o/a\n")

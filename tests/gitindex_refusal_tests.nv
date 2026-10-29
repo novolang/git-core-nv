@@ -1,0 +1,352 @@
+// gitindex_refusal_tests.nv — what this package says when an index file is damaged, the cases of the stat
+// comparison that git's own files cannot produce, and the one-line message of every fault.
+//
+// The index files are built here byte by byte, to the layout in gitformat-index, and sealed with their
+// checksum.  The stat comparison's agreement with git is checked in gitindex_git_tests.nv.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use hashing
+use gitobj
+use gitindex
+
+fn seal(body: Bytes) -> Bytes
+    bytes.concat([body, hashing.sha1(body)])
+
+fn header(version: Int, count: Int) -> Bytes
+    bytes.concat([bytes.from_str("DIRC"), bytes.u32_be(version), bytes.u32_be(count)])
+
+// An entry as version 2 or 3 writes it: ten stat words, an id, flags, maybe extended flags, the path and
+// its padding to a multiple of eight.
+fn entry(path: Str, flags: Int, extended: Int) -> Bytes
+    let fixed = if extended >= 0
+        66
+    else
+        62
+    let total = (fixed + str.len(path) + 8) / 8 * 8
+    let pad = total - fixed - str.len(path)
+    let ext = if extended >= 0
+        bytes.u16_be(extended)
+    else
+        bytes.zeros(0)
+    bytes.concat([bytes.zeros(60), bytes.u16_be(flags), ext, bytes.from_str(path), bytes.zeros(pad)])
+
+fn extension(sig: Str, body: Bytes) -> Bytes
+    bytes.concat([bytes.from_str(sig), bytes.u32_be(bytes.len(body)), body])
+
+fn fault(raw: Bytes) -> Str
+    match gitindex.parse(raw, GitSha1)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_a_damaged_index_is_refused_where_it_is_damaged() [io]
+    test.case("a good one")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), entry("a", 1, -1)]))), "ok")
+
+    test.case("fewer than four bytes")
+    test.assert_eq_str(fault(bytes.zeros(2)), "git index: the file does not begin with DIRC")
+
+    test.case("a signature that is not DIRC")
+    test.assert_eq_str(fault(seal(bytes.concat([bytes.from_str("NOPE"), bytes.zeros(8)]))),
+        "git index: the file does not begin with DIRC")
+
+    test.case("a header with no room for a checksum")
+    test.assert_eq_str(fault(bytes.concat([header(2, 0), bytes.zeros(5)])),
+        "git index: the file ends inside the entry at byte 17")
+
+    test.case("versions 1 and 5")
+    test.assert_eq_str(fault(seal(header(1, 0))), "git index: version 1 is not 2, 3 or 4")
+    test.assert_eq_str(fault(seal(header(5, 0))), "git index: version 5 is not 2, 3 or 4")
+
+    test.case("a checksum that is not the content's")
+    test.assert_eq_str(fault(bytes.concat([header(2, 0), bytes.zeros(20)])),
+        "git index: the trailing checksum does not match the content")
+
+    test.case("fewer entries than the header counts")
+    test.assert_eq_str(fault(seal(header(2, 1))), "git index: the file ends inside the entry at byte 12")
+
+    test.case("an entry cut inside its fixed part, and inside its path")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), bytes.zeros(30)]))),
+        "git index: the file ends inside the entry at byte 12")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), bytes.slice(entry("abcdefgh", 8, -1), 0, 66)]))),
+        "git index: the file ends inside the entry at byte 74")
+
+    test.case("extended flags in a version 2 file, and cut off in a version 3 file")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), entry("a", 16385, 0)]))),
+        "git index: version 2 is not 2, 3 or 4")
+    test.assert_eq_str(fault(seal(bytes.concat([header(3, 1), bytes.slice(entry("a", 16385, 0), 0, 63)]))),
+        "git index: the file ends inside the entry at byte 12")
+
+    test.case("a path of 4095 bytes or more is measured to its terminator, or has none")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), bytes.zeros(60), bytes.u16_be(4095), bytes.from_str(str.repeat("p", 5000))]))),
+        "git index: the file ends inside the entry at byte 74")
+    match gitindex.parse(seal(bytes.concat([header(2, 1), entry(str.repeat("p", 4200), 4095, -1)])), GitSha1)
+        Ok(ix) => test.assert_eq(ix.entries[0].path_len, 4200)
+        Err(_) => test.assert(false)
+
+    test.case("a name longer than the file, and padding that runs off it")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), bytes.zeros(60), bytes.u16_be(50), bytes.from_str("ab")]))),
+        "git index: the file ends inside the entry at byte 74")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 1), bytes.slice(entry("abc", 3, -1), 0, 65)]))),
+        "git index: the file ends inside the entry at byte 74")
+
+    test.case("an extension header cut off, and an extension that runs past the file")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 0), bytes.from_str("TRE")]))),
+        "git index: the file ends inside the entry at byte 12")
+    test.assert_eq_str(fault(seal(bytes.concat([header(2, 0), bytes.from_str("TREE"), bytes.u32_be(99), bytes.zeros(2)]))),
+        "git index: the TREE extension at byte 12 runs past the file")
+
+    test.case("a file with extensions keeps their order")
+    match gitindex.parse(seal(bytes.concat([header(2, 0), extension("TREE", bytes.zeros(3)), extension("REUC", bytes.zeros(1))])),
+        GitSha1)
+        Ok(ix) =>
+            test.assert_eq(list.len(ix.extensions), 2)
+            test.assert_eq_str(ix.extensions[1].signature, "REUC")
+            test.assert_eq(ix.extensions[0].len, 3)
+        Err(_) => test.assert(false)
+
+// Version 4 writes a number of bytes to take off the previous path and the rest of the path, with no padding.
+fn entry4(strip: Int, rest: Str) -> Bytes
+    bytes.concat([bytes.zeros(60), bytes.u16_be(0), bytes.u8(strip), bytes.from_str(rest), bytes.zeros(1)])
+
+@test
+fn test_a_version_4_index_is_expanded_or_refused() [io]
+    test.case("two paths sharing a prefix")
+    match gitindex.parse(seal(bytes.concat([header(4, 2), entry4(0, "src/a"), entry4(1, "b")])), GitSha1)
+        Ok(ix) =>
+            test.assert_eq_str(gitindex.path_of(ix.entries[0], ix.paths), "src/a")
+            test.assert_eq_str(gitindex.path_of(ix.entries[1], ix.paths), "src/b")
+        Err(_) => test.assert(false)
+
+    test.case("more taken off than the previous path has")
+    test.assert_eq_str(fault(seal(bytes.concat([header(4, 2), entry4(0, "a"), entry4(9, "b")]))),
+        "git index: the path at byte 139 drops more than the path before it holds")
+
+    test.case("a number that never ends, and a path with no terminator")
+    test.assert_eq_str(fault(seal(bytes.concat([header(4, 1),
+        bytes.zeros(60),
+        bytes.u16_be(0),
+        bytes.from_byte_list([128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 1])]))),
+    "git index: the file ends inside the entry at byte 74")
+    test.assert_eq_str(fault(seal(bytes.concat([header(4, 1), bytes.zeros(60), bytes.u16_be(0), bytes.u8(0), bytes.from_str("abc")]))),
+        "git index: the file ends inside the entry at byte 74")
+
+    test.case("a number cut off by the end of the file")
+    test.assert_eq_str(fault(seal(bytes.concat([header(4, 1), bytes.zeros(60), bytes.u16_be(0)]))),
+        "git index: the file ends inside the entry at byte 74")
+
+    test.case("a version 4 index with extended flags")
+    match gitindex.parse(seal(bytes.concat([header(4, 1),
+        bytes.zeros(60),
+        bytes.u16_be(16384),
+        bytes.u16_be(16384),
+        bytes.u8(0),
+        bytes.from_str("x"),
+        bytes.zeros(1)])),
+    GitSha1)
+        Ok(ix) => test.assert(ix.entries[0].skip_worktree)
+        Err(_) => test.assert(false)
+
+@test
+fn test_every_fault_has_a_one_line_message() [io]
+    test.assert_eq_str(GitIndexBadStage(4, 7).message(), "git index: stage 7 of the entry at byte 4 is not 0 to 3")
+    test.assert_eq_str(GitIndexUnmerged(8).message(), "git index: the entry at byte 8 is an unresolved conflict")
+    test.assert_eq_str(GitIndexChecksumMismatch.message(),
+        "git index: the trailing checksum does not match the content")
+    test.assert_eq_str(GitIndexBadSignature.message(), "git index: the file does not begin with DIRC")
+
+fn an_entry(at: Int, len: Int, stage: Int, skip: Bool) -> GitIndexEntry
+    GitIndexEntry { stat: gitindex.stat_of(1, 2, 3, 4, 5, 6, 0o100644, 7, 8, 9),
+        oid: gitobj.null_oid(GitSha1),
+        stage: stage,
+        assume_valid: false,
+        skip_worktree: skip,
+        path_at: at,
+        path_len: len }
+
+fn written(ix: GitIndex, paths: Bytes) -> Str
+    match gitindex.serialise(ix, paths)
+        Ok(_)  => "ok"
+        Err(e) => e.message()
+
+@test
+fn test_an_index_is_written_only_from_entries_that_are_whole() [io]
+    let paths = bytes.from_str("abc")
+    let base = gitindex.empty(2, GitSha1)
+    test.case("an entry in range")
+    test.assert_eq_str(written(gitindex.with_entry(base, an_entry(0, 3, 0, false), paths), paths), "ok")
+
+    test.case("a stage past 3 and one below 0")
+    test.assert_eq_str(written(gitindex.with_entry(base, an_entry(0, 3, 4, false), paths), paths),
+        "git index: stage 4 of the entry at byte 0 is not 0 to 3")
+    test.assert_eq_str(written(gitindex.with_entry(base, an_entry(0, 3, -1, false), paths), paths),
+        "git index: stage -1 of the entry at byte 0 is not 0 to 3")
+
+    test.case("a path outside the buffer, and at a negative offset")
+    test.assert_eq_str(written(gitindex.with_entry(base, an_entry(2, 9, 0, false), paths), paths),
+        "git index: the file ends inside the entry at byte 2")
+    test.assert_eq_str(written(gitindex.with_entry(base, an_entry(-1, 2, 0, false), paths), paths),
+        "git index: the file ends inside the entry at byte -1")
+
+    test.case("an extension outside the buffer")
+    let broken = GitIndex { version: 2,
+        entries: [],
+        algo: GitSha1,
+        extensions: [GitIndexExtension { signature: "TREE", at: 1, len: 9 }],
+        paths: paths }
+    test.assert_eq_str(written(broken, paths), "git index: the TREE extension at byte 1 runs past the file")
+
+    test.case("the offset tables are not written, and a skip-worktree entry makes it version 3")
+    let tables = GitIndex { version: 2,
+        entries: [an_entry(0, 3, 0, true)],
+        algo: GitSha1,
+        extensions: [GitIndexExtension { signature: "EOIE", at: 0, len: 3 }],
+        paths: paths }
+    match gitindex.serialise(tables, paths)
+        Ok(b)  =>
+            test.assert_eq(bytes.u32_be_at(b, 4) ?? 0, 3)
+            test.assert_eq(bytes.len(b), 12 + 72 + 20)
+        Err(_) => test.assert(false)
+
+fn names() -> Bytes
+    bytes.from_str("topaa/bb/c")
+
+@test
+fn test_one_directory_of_an_index_at_a_time() [io]
+    let paths = names()
+    var ix = gitindex.empty(2, GitSha1)
+    ix = gitindex.with_entry(ix, an_entry(0, 3, 0, false), paths)
+    ix = gitindex.with_entry(ix, an_entry(3, 7, 0, false), paths)
+    test.case("the top level has one file and one directory")
+    match gitindex.tree_level(ix, paths, "")
+        Ok(l)  =>
+            test.assert_eq(list.len(l.entries), 1)
+            test.assert_eq_str(l.subdirectories[0], "aa/")
+        Err(_) => test.assert(false)
+
+    test.case("the directory is named with or without its slash")
+    match gitindex.tree_level(ix, paths, "aa")
+        Ok(l)  =>
+            test.assert_eq(list.len(l.entries), 0)
+            test.assert_eq_str(l.subdirectories[0], "aa/bb/")
+        Err(_) => test.assert(false)
+    match gitindex.tree_level(ix, paths, "aa/bb/")
+        Ok(l)  => test.assert_eq(list.len(l.entries), 1)
+        Err(_) => test.assert(false)
+
+    test.case("a conflict stops it")
+    let conflicted = gitindex.with_entry(ix, an_entry(3, 7, 2, false), paths)
+    match gitindex.tree_level(conflicted, paths, "")
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq_str(e.message(), "git index: the entry at byte 3 is an unresolved conflict")
+
+@test
+fn test_the_stat_cache_answers_for_the_cases_a_checkout_does_not_produce() [io]
+    let was = gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 60, 70)
+    let id = gitobj.oid_of(GitKindBlob, bytes.from_str("x"), GitSha1)
+    let e = GitIndexEntry { stat: was,
+        oid: id,
+        stage: 0,
+        assume_valid: false,
+        skip_worktree: false,
+        path_at: 0,
+        path_len: 1 }
+    let same = gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 60, 70)
+
+    test.case("the same stat under every setting")
+    test.assert(gitindex.needs_rehash(e, same, true, true) == false)
+    test.assert(gitindex.needs_rehash(e, same, false, false) == false)
+
+    test.case("an entry git is told to trust is never hashed")
+    let valid = GitIndexEntry { stat: was,
+        oid: id,
+        stage: 0,
+        assume_valid: true,
+        skip_worktree: false,
+        path_at: 0,
+        path_len: 1 }
+    test.assert(gitindex.needs_rehash(valid, gitindex.stat_of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), true, true) == false)
+    let skipped = GitIndexEntry { stat: was,
+        oid: id,
+        stage: 0,
+        assume_valid: false,
+        skip_worktree: true,
+        path_at: 0,
+        path_len: 1 }
+    test.assert(gitindex.needs_rehash(skipped, gitindex.stat_of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), true, true) == false)
+
+    test.case("a file that became a symbolic link, and one that became executable")
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o120000, 50, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100755, 50, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100664, 50, 60, 70), true, true) == false)
+
+    test.case("the owner, the group, the inode and the device matter only to a full check")
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 51, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 61, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 31, 40, 0o100644, 50, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 41, 0o100644, 50, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(10, 0, 20, 0, 30, 41, 0o100644, 51, 61, 70), true, false) == false)
+
+    test.case("the change time matters only when it is trusted")
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(11, 0, 20, 0, 30, 40, 0o100644, 50, 60, 70), true, true))
+    test.assert(gitindex.needs_rehash(e, gitindex.stat_of(11, 0, 20, 0, 30, 40, 0o100644, 50, 60, 70), false, true) == false)
+
+    test.case("a size cached as zero for a file that is not empty was written while racy")
+    let smudged = GitIndexEntry { stat: gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 60, 0),
+        oid: id,
+        stage: 0,
+        assume_valid: false,
+        skip_worktree: false,
+        path_at: 0,
+        path_len: 1 }
+    test.assert(gitindex.needs_rehash(smudged, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 60, 0), true, true))
+    let empty = GitIndexEntry { stat: smudged.stat,
+        oid: gitobj.oid_of(GitKindBlob, bytes.zeros(0), GitSha1),
+        stage: 0,
+        assume_valid: false,
+        skip_worktree: false,
+        path_at: 0,
+        path_len: 1 }
+    test.assert(gitindex.needs_rehash(empty, gitindex.stat_of(10, 0, 20, 0, 30, 40, 0o100644, 50, 60, 0), true, true) == false)
+
+    test.case("a submodule is never racy")
+    let sub = GitIndexEntry { stat: gitindex.stat_of(10, 0, 99, 0, 30, 40, 0o160000, 50, 60, 70),
+        oid: id,
+        stage: 0,
+        assume_valid: false,
+        skip_worktree: false,
+        path_at: 0,
+        path_len: 1 }
+    test.assert(gitindex.is_racy(sub, 10, 0) == false)
+    test.assert(gitindex.is_racy(e, 20, 0))
+    test.assert(gitindex.is_racy(e, 21, 0) == false)
+
+    test.case("the batch form pairs entries with stats, and stops at the shorter list")
+    var ix = gitindex.empty(2, GitSha1)
+    let paths = bytes.from_str("ab")
+    ix = gitindex.with_entry(ix, an_entry(0, 1, 0, false), paths)
+    ix = gitindex.with_entry(ix, an_entry(1, 1, 0, false), paths)
+    let changed = gitindex.stat_of(1, 2, 3, 4, 5, 6, 0o100644, 7, 8, 99)
+    let unchanged = gitindex.stat_of(1, 2, 3, 4, 5, 6, 0o100644, 7, 8, 9)
+    test.assert_eq_str(str.join(gitindex.paths_to_rehash(ix, paths, [unchanged, changed], true, true), ","), "b")
+    test.assert_eq_str(str.join(gitindex.paths_to_rehash(ix, paths, [changed], true, true), ","), "a")
+    test.assert_eq_str(str.join(gitindex.paths_to_rehash(ix, paths, [changed, changed, changed], true, true), ","),
+        "a,b")
+
+@test
+fn test_changing_the_entries_drops_only_the_cached_tree() [io]
+    let paths = bytes.from_str("ab")
+    let base = GitIndex { version: 2, entries: [], algo: GitSha1,
+        extensions: [GitIndexExtension { signature: "TREE", at: 0, len: 1 },
+                     GitIndexExtension { signature: "REUC", at: 1, len: 1 }],
+        paths: paths }
+    let added = gitindex.with_entry(base, an_entry(0, 1, 0, false), paths)
+    test.assert_none(gitindex.extension_of(added, "TREE"))
+    test.assert(gitindex.extension_of(added, "REUC") != None)
+    let removed = gitindex.without_path(added, paths, "a")
+    test.assert_none(gitindex.extension_of(removed, "TREE"))
+    test.assert(gitindex.extension_of(removed, "REUC") != None)
+    test.assert_eq(list.len(removed.entries), 0)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 — 2026-11-02
+
+`gitpack` no longer imports `flate`, which nothing in the file named.  No signature and no behaviour changed.
+
 ## 0.1.0 — 2026-10-29
 
 Every body is implemented, and each answer is checked against the git

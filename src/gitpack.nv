@@ -36,7 +36,6 @@
 use std.bytes
 use std.list
 use std.str
-use flate
 use inflate
 use gitobj
 

@@ -4,6 +4,8 @@
 
 `gitpack` no longer imports `flate`, which nothing in the file named.  No signature and no behaviour changed.
 
+This release requires novo 0.23.0 or later.
+
 ## 0.1.0 — 2026-10-29
 
 Every body is implemented, and each answer is checked against the git

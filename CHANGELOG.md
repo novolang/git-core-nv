@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — 2026-11-29
+
+`gitpack` calls `int.pow` in place of its private `pow2`, and `gitdiff` calls `math.min` in place of its private `smaller`; both private functions are removed.  The two hex-digit readers, `gitobj.hex_val` and `gitpack.hex_digit`, keep their bodies: they accept lower-case digits only, as an object id is written, and `ascii.hex_value` accepts both cases.  No signature and no answer changed.
+
+This release requires novo 0.26.3 or later.
+
 ## 0.1.1 — 2026-11-02
 
 `gitpack` no longer imports `flate`, which nothing in the file named.  No signature and no behaviour changed.

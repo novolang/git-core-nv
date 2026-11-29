@@ -84,7 +84,7 @@ pub fn similarity(a: Bytes, b: Bytes) -> Int []
         else if from.0[i] > to.0[j]
             j = j + 1
         else
-            copied = copied + smaller(from.1[i], to.1[j])
+            copied = copied + math.min(from.1[i], to.1[j])
             i = i + 1
             j = j + 1
     let score = copied * MAX_SCORE / max_size
@@ -138,12 +138,6 @@ pub fn is_binary(b: Bytes) -> Bool []
     match bytes.find_byte(bytes.slice(b, 0, 8000), 0, 0)
         Some(_) => true
         None    => false
-
-fn smaller(a: Int, b: Int) -> Int
-    if a < b
-        a
-    else
-        b
 
 // The spans of a blob as two lists: the distinct span hashes in order, and
 // the number of bytes in the spans with each hash.  A carriage return

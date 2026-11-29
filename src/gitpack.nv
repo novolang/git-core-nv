@@ -500,7 +500,7 @@ pub fn parse_entry_header(pack: Bytes, at: Int,
         if i >= n or shift > 49
             return Err(GitPackBadStream(at))
         c = bytes.byte_at(pack, i) ?? 0
-        size = size + c % 128 * pow2(shift)
+        size = size + c % 128 * int.pow(2, shift)
         shift = shift + 7
         i = i + 1
     match code
@@ -636,16 +636,16 @@ pub fn apply_delta(base: Bytes, delta: Bytes, l: GitPackLimits) -> Result<Bytes,
             var offset = 0
             var size = 0
             for k in 0..4
-                if cmd / pow2(k) % 2 == 1
+                if cmd / int.pow(2, k) % 2 == 1
                     if at >= n
                         return Err(GitPackDeltaOutOfRange(start))
-                    offset = offset + (bytes.byte_at(delta, at) ?? 0) * pow2(8 * k)
+                    offset = offset + (bytes.byte_at(delta, at) ?? 0) * int.pow(2, 8 * k)
                     at = at + 1
             for k in 0..3
-                if cmd / pow2(4 + k) % 2 == 1
+                if cmd / int.pow(2, 4 + k) % 2 == 1
                     if at >= n
                         return Err(GitPackDeltaOutOfRange(start))
-                    size = size + (bytes.byte_at(delta, at) ?? 0) * pow2(8 * k)
+                    size = size + (bytes.byte_at(delta, at) ?? 0) * int.pow(2, 8 * k)
                     at = at + 1
             if size == 0
                 size = 65536
@@ -729,12 +729,6 @@ pub fn index_matches_pack(pack: Bytes, idx: Bytes) -> Bool []
 pub fn depth_of(r: GitPackReader) -> Int []
     r.depth
 
-fn pow2(k: Int) -> Int
-    var v = 1
-    for _ in 0..k
-        v = v * 2
-    v
-
 // The most a zlib stream of `n` bytes can take.
 fn deflate_bound(n: Int) -> Int
     n + n / 512 + 256
@@ -750,7 +744,7 @@ fn size_varint(b: Bytes, at: Int) -> ?(Int, Int)
         if i >= bytes.len(b) or shift > 49
             return None
         let c = bytes.byte_at(b, i) ?? 0
-        value = value + c % 128 * pow2(shift)
+        value = value + c % 128 * int.pow(2, shift)
         shift = shift + 7
         i = i + 1
         more = c >= 128

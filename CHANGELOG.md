@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 — 2026-12-02
+
+### Changed
+
+- Internal: `gitindex.entry_of` calls `list.binary_search_by` in place of a hand-written loop. The entries are sorted by path and stage and hold each pair once, so the answer is that of the loop. No public signature and no answer changed.
+
+This release requires novo 0.26.10 or later.
+
 ## 0.1.2 — 2026-11-29
 
 `gitpack` calls `int.pow` in place of its private `pow2`, and `gitdiff` calls `math.min` in place of its private `smaller`; both private functions are removed.  The two hex-digit readers, `gitobj.hex_val` and `gitpack.hex_digit`, keep their bodies: they accept lower-case digits only, as an object id is written, and `ascii.hex_value` accepts both cases.  No signature and no answer changed.

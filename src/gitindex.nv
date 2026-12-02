@@ -333,19 +333,9 @@ pub fn serialise(ix: GitIndex, paths: Bytes) -> Result<Bytes, GitIndexFault> []
 // ```
 pub fn entry_of(ix: GitIndex, paths: Bytes, path: Str, stage: Int) -> ?GitIndexEntry []
     let want = bytes.from_str(path)
-    var lo = 0
-    var hi = list.len(ix.entries)
-    while lo < hi
-        let mid = (lo + hi) / 2
-        let e = ix.entries[mid]
-        let c = compare_keys(paths, e, want, stage)
-        if c == 0
-            return Some(e)
-        if c < 0
-            lo = mid + 1
-        else
-            hi = mid
-    None
+    match list.binary_search_by(ix.entries, e => compare_keys(paths, e, want, stage))
+        Some(i) => Some(ix.entries[i])
+        None    => None
 
 // Every path with more than one stage: the unresolved conflicts.
 //
